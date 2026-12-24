@@ -145,6 +145,8 @@ Release build (unsigned unless you supply a keystore):
 
 ABIs: `arm64-v8a` (primary) and `x86_64` (emulators). Min SDK 26, target/compile SDK 35.
 
+A prebuilt debug APK (native engine `0.1.0-native.3`) is included at `dist/PixelEngine-debug.apk`.
+
 ### Native host harness
 
 The engine can be tested without Android:
