@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="pe_background">#101216</color>
+    <color name="pe_surface">#1B1E27</color>
+    <color name="pe_accent">#A5B4FC</color>
+</resources>
