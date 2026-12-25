@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "core/version.h"
 #include "decoder/decoder.h"
 #include "encoder/encoder.h"
 #include "frequency_analysis/frequency_analysis.h"
@@ -52,7 +53,7 @@ int main(int argc, char** argv) {
     }
 
     std::string inspect = inspectBinary(bytes.data(), bytes.size(), path, false);
-    std::printf("ENGINE_VERSION %s\n", "0.1.0-native.3");
+    std::printf("ENGINE_VERSION %s\n", kEngineVersion);
     std::printf("INSPECT %s\n", inspect.c_str());
 
     Image img;

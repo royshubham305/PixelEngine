@@ -24,5 +24,12 @@ target_include_directories(pixelengine PRIVATE
 target_compile_features(pixelengine PRIVATE cxx_std_20)
 target_compile_options(pixelengine PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
-find_library(log-lib log)
-target_link_libraries(pixelengine ${log-lib})
+if(ANDROID)
+    find_library(log-lib log)
+    target_link_libraries(pixelengine ${log-lib})
+else()
+    # Host build of the JNI library, loaded by the JVM app tests
+    # (scripts/run_app_tests.sh).
+    find_package(JNI REQUIRED)
+    target_include_directories(pixelengine PRIVATE ${JNI_INCLUDE_DIRS})
+endif()

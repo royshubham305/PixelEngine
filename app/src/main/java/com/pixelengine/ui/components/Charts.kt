@@ -21,7 +21,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import com.pixelengine.ui.theme.Accent
@@ -49,6 +48,8 @@ fun HistogramChart(
     val g = remember(histG) { normalized(histG) }
     val b = remember(histB) { normalized(histB) }
     val l = remember(histLuma) { normalized(histLuma) }
+    val grid = TextSecondary.copy(alpha = 0.10f)
+    val lumaFill = TextSecondary.copy(alpha = 0.28f)
 
     Canvas(
         modifier
@@ -62,7 +63,7 @@ fun HistogramChart(
         // grid
         for (i in 1..3) {
             val y = h * i / 4f
-            drawLine(TextSecondary.copy(alpha = 0.10f), Offset(0f, y), Offset(w, y), 1f)
+            drawLine(grid, Offset(0f, y), Offset(w, y), 1f)
         }
         fun pathFor(data: FloatArray): Path {
             val p = Path()
@@ -73,7 +74,12 @@ fun HistogramChart(
             }
             return p
         }
-        drawPath(pathFor(l), Color(0xFFE5E7EB).copy(alpha = 0.15f))
+        val fill = pathFor(l).apply {
+            lineTo(w, h)
+            lineTo(0f, h)
+            close()
+        }
+        drawPath(fill, lumaFill)
         drawPath(pathFor(r), Color(0xFFF87171).copy(alpha = 0.75f), style = Stroke(width = 1.6f))
         drawPath(pathFor(g), Color(0xFF86EFAC).copy(alpha = 0.75f), style = Stroke(width = 1.6f))
         drawPath(pathFor(b), Color(0xFF93C5FD).copy(alpha = 0.85f), style = Stroke(width = 1.6f))
@@ -82,6 +88,8 @@ fun HistogramChart(
 
 @Composable
 fun RadialSpectrum(values: List<Double>, modifier: Modifier = Modifier) {
+    val line = Accent
+    val axis = TextSecondary.copy(alpha = 0.2f)
     Canvas(
         modifier
             .fillMaxWidth()
@@ -100,8 +108,8 @@ fun RadialSpectrum(values: List<Double>, modifier: Modifier = Modifier) {
             val y = h - v * h * 0.95f
             if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
-        drawPath(path, Accent, style = Stroke(width = 1.8f))
-        drawLine(TextSecondary.copy(alpha = 0.2f), Offset(0f, h), Offset(w, h), 1f)
+        drawPath(path, line, style = Stroke(width = 1.8f))
+        drawLine(axis, Offset(0f, h), Offset(w, h), 1f)
     }
 }
 
@@ -149,6 +157,8 @@ fun Bitmap.asImageBitmapCompat() = this.asImageBitmap()
 @Composable
 fun WaveletBars(l1: Double, l2: Double, l3: Double, modifier: Modifier = Modifier) {
     val values = listOf(l1, l2, l3)
+    val colors = listOf(Accent, Accent, Warning)
+    val track = SurfaceHigh
     Canvas(
         modifier
             .fillMaxWidth()
@@ -156,10 +166,16 @@ fun WaveletBars(l1: Double, l2: Double, l3: Double, modifier: Modifier = Modifie
     ) {
         val bw = size.width / 4f
         values.forEachIndexed { i, v ->
-            val hNorm = (v.coerceIn(0.0, 0.5) / 0.5).toFloat()
-            val left = bw * (i + 0.5f) + bw * i
+            val hNorm = v.coerceIn(0.0, 1.0).toFloat()
+            val left = bw * (0.25f + 1.25f * i)
             drawRoundRect(
-                color = if (i == 2) Warning else Accent,
+                color = track,
+                topLeft = Offset(left, 0f),
+                size = androidx.compose.ui.geometry.Size(bw, size.height),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(6f, 6f)
+            )
+            drawRoundRect(
+                color = colors[i],
                 topLeft = Offset(left, size.height - hNorm * size.height),
                 size = androidx.compose.ui.geometry.Size(bw, hNorm * size.height),
                 cornerRadius = androidx.compose.ui.geometry.CornerRadius(6f, 6f)

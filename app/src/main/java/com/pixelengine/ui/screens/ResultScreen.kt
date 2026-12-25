@@ -41,9 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -51,7 +49,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pixelengine.domain.ExportFormat
-import com.pixelengine.domain.RestoreSettings
 import com.pixelengine.ui.components.CompareSlider
 import com.pixelengine.ui.components.EmptyState
 import com.pixelengine.ui.components.InfoRow
@@ -60,12 +57,14 @@ import com.pixelengine.ui.components.PeTopBar
 import com.pixelengine.ui.components.SectionCard
 import com.pixelengine.ui.components.StatusChip
 import com.pixelengine.ui.theme.Accent
-import com.pixelengine.ui.theme.AccentDeep
+import com.pixelengine.ui.theme.AccentButton
+import com.pixelengine.ui.theme.OnAccentButton
 import com.pixelengine.ui.theme.Danger
 import com.pixelengine.ui.theme.Success
 import com.pixelengine.ui.theme.SurfaceHigh
 import com.pixelengine.ui.theme.TextPrimary
 import com.pixelengine.ui.theme.TextSecondary
+import com.pixelengine.ui.theme.Warning
 import com.pixelengine.viewmodel.AppViewModel
 import kotlin.math.roundToInt
 
@@ -73,18 +72,10 @@ import kotlin.math.roundToInt
 fun ResultScreen(vm: AppViewModel, onBack: () -> Unit) {
     val result by vm.result.collectAsStateWithLifecycle()
     val processing by vm.processing.collectAsStateWithLifecycle()
-    val appSettings by vm.settings.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     LaunchedEffect(Unit) {
         if (!vm.result.value.available) vm.openResult()
-        val current = vm.result.value.exportSettings
-        if (current.format == ExportFormat.KEEP) {
-            val preferred = runCatching { ExportFormat.valueOf(appSettings.defaultFormat) }.getOrNull()
-            if (preferred != null && preferred != ExportFormat.KEEP) {
-                vm.updateExportSettings(current.copy(format = preferred, jpegQuality = appSettings.jpegQuality))
-            }
-        }
     }
 
     LaunchedEffect(result.shareUri) {
@@ -97,10 +88,10 @@ fun ResultScreen(vm: AppViewModel, onBack: () -> Unit) {
         vm.clearShareRequest()
     }
 
-    var restore by remember { mutableStateOf(RestoreSettings()) }
+    val restore = result.restore
 
     val createDocument = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("image/*")
+        remember(result.targetFormat) { ActivityResultContracts.CreateDocument(result.targetFormat.mime) }
     ) { uri ->
         if (uri != null) vm.exportToDocument(uri)
     }
@@ -173,12 +164,15 @@ fun ResultScreen(vm: AppViewModel, onBack: () -> Unit) {
                                         trackColor = SurfaceHigh
                                     )
                                 }
-                                Spacer(Modifier.height(10.dp))
-                                OutlinedButton(
-                                    onClick = vm::cancelProcessing,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text("Cancel")
+                                // Only the filter pass has cancellation checkpoints; encoding does not.
+                                if (processing.active) {
+                                    Spacer(Modifier.height(10.dp))
+                                    OutlinedButton(
+                                        onClick = vm::cancelProcessing,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Cancel", color = TextPrimary)
+                                    }
                                 }
                             }
                         }
@@ -191,7 +185,7 @@ fun ResultScreen(vm: AppViewModel, onBack: () -> Unit) {
                             label = "QUALITY VS ORIGINAL",
                             trailing = {
                                 StatusChip(
-                                    if (quality.identical) "Identical" else if (quality.psnr >= 40) "High fidelity" else "Adjusted",
+                                    if (quality.identical) "Identical" else if (quality.psnrInfinite || quality.psnr >= 40) "High fidelity" else "Adjusted",
                                     if (quality.identical) Success else Accent
                                 )
                             }
@@ -225,40 +219,37 @@ fun ResultScreen(vm: AppViewModel, onBack: () -> Unit) {
                     Spacer(Modifier.height(14.dp))
                     SectionCard(label = "ORDINARY RESTORATION") {
                         RestoreSlider("Edge-preserving denoise", restore.denoise, 0..100) {
-                            restore = restore.copy(denoise = it)
+                            vm.updateRestore(restore.copy(denoise = it))
                         }
-                        RestoreSlider("Compression artifacts", restore.artifactReduction, 0..100) {
-                            restore = restore.copy(artifactReduction = it)
+                        RestoreSlider("JPEG block edges", restore.artifactReduction, 0..100) {
+                            vm.updateRestore(restore.copy(artifactReduction = it))
                         }
                         RestoreSlider("Unsharp mask", restore.sharpen, 0..100) {
-                            restore = restore.copy(sharpen = it)
+                            vm.updateRestore(restore.copy(sharpen = it))
                         }
                         RestoreSlider("Contrast", restore.contrast, -100..100) {
-                            restore = restore.copy(contrast = it)
+                            vm.updateRestore(restore.copy(contrast = it))
                         }
                         RestoreSlider("Saturation", restore.saturation, -100..100) {
-                            restore = restore.copy(saturation = it)
+                            vm.updateRestore(restore.copy(saturation = it))
                         }
                         Spacer(Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Button(
-                                onClick = { vm.applyRestore(restore) },
+                                onClick = { vm.applyRestore() },
                                 enabled = !result.busy,
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp),
                                 shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = AccentDeep)
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentButton, contentColor = OnAccentButton)
                             ) {
                                 Icon(Icons.Outlined.AutoFixHigh, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))
                                 Text("Apply", fontWeight = FontWeight.SemiBold)
                             }
                             OutlinedButton(
-                                onClick = {
-                                    restore = RestoreSettings()
-                                    vm.resetRestore()
-                                },
+                                onClick = vm::resetRestore,
                                 enabled = !result.busy,
                                 modifier = Modifier
                                     .weight(1f)
@@ -306,8 +297,22 @@ fun ResultScreen(vm: AppViewModel, onBack: () -> Unit) {
                                 )
                             }
                         }
-                        val needsQuality = result.exportSettings.format == ExportFormat.JPEG ||
-                            result.exportSettings.format == ExportFormat.WEBP
+                        val target = result.targetFormat
+                        if (result.exportSettings.format == ExportFormat.KEEP) {
+                            Text(
+                                "Source is ${result.sourceFormat}; the copy will be ${target.label}.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                        if (target == ExportFormat.JPEG && result.hasAlpha) {
+                            Text(
+                                "JPEG has no transparency: transparent areas become white. Choose PNG or WebP to keep them.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Warning
+                            )
+                        }
+                        val needsQuality = target == ExportFormat.JPEG || target == ExportFormat.WEBP
                         if (needsQuality) {
                             Spacer(Modifier.height(10.dp))
                             Row(
@@ -340,8 +345,7 @@ fun ResultScreen(vm: AppViewModel, onBack: () -> Unit) {
                                 if (Build.VERSION.SDK_INT >= 29) {
                                     vm.exportToGallery()
                                 } else {
-                                    val ext = vm.resolvedTargetFormat().extension.ifBlank { "png" }
-                                    createDocument.launch("pixelengine_export.$ext")
+                                    createDocument.launch("pixelengine_export.${target.extension}")
                                 }
                             },
                             enabled = !result.busy,
@@ -349,7 +353,7 @@ fun ResultScreen(vm: AppViewModel, onBack: () -> Unit) {
                                 .fillMaxWidth()
                                 .height(50.dp),
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = AccentDeep)
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentButton, contentColor = OnAccentButton)
                         ) {
                             Icon(Icons.Outlined.Download, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
@@ -400,6 +404,7 @@ fun ResultScreen(vm: AppViewModel, onBack: () -> Unit) {
                                     modifier = Modifier
                                         .padding(start = 10.dp)
                                         .clickable { vm.clearResultMessage() }
+                                        .padding(horizontal = 6.dp, vertical = 12.dp)
                                 )
                             }
                         }

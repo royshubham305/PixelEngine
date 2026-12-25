@@ -608,7 +608,7 @@ static void t044() {
 }
 
 static void t045() {
-    auto jpg = jpegWithSegment(baseJpeg(), 0xED, asciiBytes("Photoshop 3.0\0iptc"));
+    auto jpg = jpegWithSegment(baseJpeg(), 0xED, asciiBytes(std::string("Photoshop 3.0\0" "8BIM\x04\x04\0\0\0\0\0\0", 26)));
     std::string j = inspectBinary(jpg.data(), jpg.size(), "iptc.jpg", false);
     CHECK(has(j, "\"iptc\":true"));
 }
@@ -1090,14 +1090,19 @@ static void t095() {
 
 static void t096() {
     TestJob tj;
-    Image img = makeNoise(64, 64, 101);
+    // Sensor-like noise. (Full-range white noise is all edges to a bilateral filter.)
+    Rng64 rng(101);
+    Image img = makeImage(64, 64, [&](int, int, uint8_t* px) {
+        for (int c = 0; c < 3; ++c) px[c] = uint8_t(128 + rng.range(-20, 20));
+        px[3] = 255;
+    });
     PixelAnalysis before = analyze(img);
     RestoreParams p;
     p.denoise = 60;
     std::string ops;
     CHECK(restoreImage(img, p, tj.ctx, ops).ok());
     PixelAnalysis after = analyze(img);
-    CHECK(after.noiseSigma < before.noiseSigma * 0.8);
+    CHECK(after.noiseSigma < before.noiseSigma * 0.5);
     CHECK(has(ops, "edge-preserving denoise"));
 }
 

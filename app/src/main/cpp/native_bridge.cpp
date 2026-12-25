@@ -4,12 +4,15 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <new>
 #include <string>
 #include <vector>
 
+#include "core/alpha.h"
 #include "core/image.h"
 #include "core/job.h"
 #include "core/json.h"
+#include "core/version.h"
 #include "decoder/decoder.h"
 #include "encoder/encoder.h"
 #include "frequency_analysis/frequency_analysis.h"
@@ -21,7 +24,7 @@
 
 namespace {
 
-constexpr const char* kEngineVersion = "0.1.0-native.3";
+using pe::kEngineVersion;
 
 std::string toStd(JNIEnv* env, jstring s) {
     if (!s) return {};
@@ -102,9 +105,15 @@ bool bufferToImage(JNIEnv* env, jobject buffer, jint w, jint h, pe::Image& img, 
         err = "Pixel buffer smaller than declared dimensions";
         return false;
     }
+    // Allocation failure must surface as an error, not unwind through JNI.
+    try {
+        img.rgba.assign(addr, addr + need);
+    } catch (const std::bad_alloc&) {
+        err = "Not enough memory for a working copy of this image";
+        return false;
+    }
     img.width = w;
     img.height = h;
-    img.rgba.assign(addr, addr + need);
     return true;
 }
 
@@ -136,16 +145,18 @@ JNIEXPORT jstring JNICALL Java_com_pixelengine_engine_NativeEngine_nativeVersion
 
 JNIEXPORT jstring JNICALL Java_com_pixelengine_engine_NativeEngine_nativeSelfTest(JNIEnv* env, jobject) {
     // Allocates a small synthetic image and runs the core pipeline end to end.
+    // 128x128 gives enough 8x8 blocks for a conclusive detector score.
+    constexpr int n = 128;
     pe::Image img;
-    img.width = 64;
-    img.height = 64;
-    img.rgba.assign(64 * 64 * 4, 0);
-    for (int y = 0; y < 64; ++y) {
-        for (int x = 0; x < 64; ++x) {
+    img.width = n;
+    img.height = n;
+    img.rgba.assign(size_t(n) * n * 4, 0);
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) {
             uint8_t* p = img.at(x, y);
-            p[0] = uint8_t(x * 4);
-            p[1] = uint8_t(y * 4);
-            p[2] = uint8_t((x + y) * 2);
+            p[0] = uint8_t(x * 2);
+            p[1] = uint8_t(y * 2);
+            p[2] = uint8_t(x + y);
             p[3] = 255;
         }
     }
@@ -165,6 +176,9 @@ JNIEXPORT jstring JNICALL Java_com_pixelengine_engine_NativeEngine_nativeSelfTes
     pe::QualityMetrics qm;
     e = pe::compareImages(img, img, qm);
     if (!e.ok()) return toJString(env, errorJson(e.code, e.message));
+    if (wr2.status != "Detected" || !qm.identical) {
+        return toJString(env, errorJson("E_SELFTEST", "Engine self-test produced unexpected results"));
+    }
 
     pe::Json j;
     j.beginObject();
@@ -184,9 +198,9 @@ JNIEXPORT jstring JNICALL Java_com_pixelengine_engine_NativeEngine_nativeInspect
                                                                                 jboolean truncated) {
     if (!bytes) return toJString(env, errorJson("E_INPUT", "No file bytes supplied"));
     jsize len = env->GetArrayLength(bytes);
-    std::vector<uint8_t> buf(static_cast<size_t>(len));
-    env->GetByteArrayRegion(bytes, 0, len, reinterpret_cast<jbyte*>(buf.data()));
     try {
+        std::vector<uint8_t> buf(static_cast<size_t>(len));
+        env->GetByteArrayRegion(bytes, 0, len, reinterpret_cast<jbyte*>(buf.data()));
         std::string json = pe::inspectBinary(buf.data(), buf.size(), toStd(env, name), truncated == JNI_TRUE);
         return toJString(env, json);
     } catch (const std::exception& e) {
@@ -340,6 +354,18 @@ JNIEXPORT jbyteArray JNICALL Java_com_pixelengine_engine_NativeEngine_nativeEnco
         throwJavaError(env, std::string("E_INTERNAL: ") + e.what());
         return nullptr;
     }
+}
+
+JNIEXPORT jboolean JNICALL Java_com_pixelengine_engine_NativeEngine_nativeConvertAlpha(
+    JNIEnv* env, jobject, jobject buffer, jint w, jint h, jboolean premultiply) {
+    if (!buffer || !pe::safePixelCount(w, h)) return JNI_FALSE;
+    auto* addr = static_cast<uint8_t*>(env->GetDirectBufferAddress(buffer));
+    const jlong cap = env->GetDirectBufferCapacity(buffer);
+    const size_t pixels = static_cast<size_t>(w) * h;
+    if (!addr || cap < 0 || static_cast<size_t>(cap) < pixels * 4u) return JNI_FALSE;
+    if (premultiply == JNI_TRUE) pe::premultiplyRgba(addr, pixels);
+    else pe::unpremultiplyRgba(addr, pixels);
+    return JNI_TRUE;
 }
 
 JNIEXPORT jboolean JNICALL Java_com_pixelengine_engine_NativeEngine_nativeAbort(JNIEnv* env, jobject,

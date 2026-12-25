@@ -23,6 +23,7 @@ import com.pixelengine.domain.LoadedImage
 import com.pixelengine.domain.QualityMetrics
 import com.pixelengine.domain.RestoreSettings
 import com.pixelengine.domain.SessionInfo
+import com.pixelengine.domain.resolveExportFormat
 import com.pixelengine.engine.EngineException
 import com.pixelengine.engine.NativeEngine
 import com.pixelengine.repository.AppSettings
@@ -72,6 +73,9 @@ data class ResultUi(
     val outputBuffer: ByteBuffer? = null,
     val outputWidth: Int = 0,
     val outputHeight: Int = 0,
+    val hasAlpha: Boolean = false,
+    val sourceFormat: String = "PNG",
+    val restore: RestoreSettings = RestoreSettings(),
     val restored: Boolean = false,
     val ops: List<String> = emptyList(),
     val quality: QualityMetrics? = null,
@@ -80,13 +84,15 @@ data class ResultUi(
     val shareMime: String = "",
     val message: String? = null,
     val exportSettings: ExportSettings = ExportSettings()
-)
+) {
+    /** Concrete output format once "keep source" is resolved. */
+    val targetFormat: ExportFormat get() = resolveExportFormat(exportSettings.format, sourceFormat)
+}
 
 data class LabUi(
     val busy: Boolean = false,
     val error: String? = null,
     val original: LoadedImage? = null,
-    val report: AnalysisReport? = null,
     val markedBitmap: Bitmap? = null,
     val markedBuffer: ByteBuffer? = null,
     val embed: EmbedResult? = null,
@@ -151,6 +157,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var activeJob: Job? = null
     private var activeJobId: String? = null
     private var batchJob: Job? = null
+    private var batchJobId: String? = null
+
+    private val _selfTestError = MutableStateFlow<String?>(null)
+    /** Null while the engine is healthy; otherwise why its start-up self-test failed. */
+    val selfTestError: StateFlow<String?> = _selfTestError.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -159,7 +170,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { _history.value = historyStore.load() }
         if (engineReady) {
             viewModelScope.launch(Dispatchers.Default) {
-                runCatching { repo.selfTest() }
+                runCatching { repo.selfTest() }.onFailure { _selfTestError.value = it.message ?: "Self-test failed" }
             }
         }
     }
@@ -171,7 +182,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun updateJpegQuality(value: Int) = viewModelScope.launch { settingsRepo.setJpegQuality(value) }
     fun updateMemoryBudget(value: Int) = viewModelScope.launch { settingsRepo.setMemoryBudget(value) }
     fun clearHistory() = viewModelScope.launch { _history.value = historyStore.clear() }
-    fun clearCache() = viewModelScope.launch(Dispatchers.IO) { historyStore.clearCache() }
 
     // -------------------------------------------------------------- analysis
 
@@ -179,10 +189,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (_processing.value.active) return
         val jobId = UUID.randomUUID().toString()
         activeJobId = jobId
+        currentImage = null
+        currentHistoryId = null
         _analysis.value = AnalysisUi(busy = true)
         _result.value = ResultUi()
         val started = SystemClock.elapsedRealtime()
-        setProcessing(JobStage.DECODING, 0f, 0.02f, started, jobId)
+        beginProcessing(JobStage.DECODING, 0.02f, started, jobId)
         activeJob = viewModelScope.launch {
             try {
                 val image = repo.loadImage(uri, _settings.value.maxPixels)
@@ -193,24 +205,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
                 val report = repo.analyze(image, jobId) { stage, done, total ->
                     val fraction = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else 0f
-                    val (jobStage, base) = when (stage) {
-                        "pixel_analysis" -> JobStage.PIXEL_ANALYSIS to 0.18f
-                        "frequency_prepare", "frequency_fft", "frequency_dct", "frequency_dwt" ->
-                            JobStage.FREQUENCY_ANALYSIS to 0.50f
-                        "watermark_detect" -> JobStage.WATERMARK_RESEARCH to 0.85f
-                        else -> JobStage.PIXEL_ANALYSIS to 0.18f
+                    if (stage == "pixel_analysis") {
+                        setProcessing(JobStage.PIXEL_ANALYSIS, fraction, 0.18f + 0.42f * fraction, started, jobId)
+                    } else {
+                        val within = when (stage) {
+                            "frequency_prepare" -> 0.1f
+                            "frequency_fft" -> 0.1f + 0.7f * fraction
+                            else -> 0.8f + 0.2f * fraction
+                        }
+                        setProcessing(JobStage.FREQUENCY_ANALYSIS, within, 0.60f + 0.37f * within, started, jobId)
                     }
-                    val span = if (jobStage == JobStage.PIXEL_ANALYSIS) 0.32f else 0.35f
-                    setProcessing(jobStage, fraction, base + span * fraction, started, jobId)
                 }
 
-                setProcessing(JobStage.QUALITY, 0.2f, 0.97f, started, jobId)
                 val info = SessionInfo(
                     displayName = image.displayName,
                     uriString = image.uri.toString(),
                     sizeBytes = if (image.sizeBytes > 0) image.sizeBytes else inspection.fileSize,
-                    format = inspection.format,
-                    mime = inspection.mime,
+                    format = inspection.format.takeIf { it != "Unknown" } ?: image.format,
+                    mime = if (inspection.format != "Unknown") inspection.mime else image.mime,
                     width = image.width,
                     height = image.height,
                     hasAlpha = image.hasAlpha || inspection.hasAlpha,
@@ -225,6 +237,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     "No content credentials were found. Absence of metadata does not imply the image is not AI-generated."
                 }
                 val rows = buildRows(image, info, inspection, exif, report)
+                if (activeJobId != jobId) return@launch
                 currentImage = image
                 _analysis.value = AnalysisUi(
                     busy = false,
@@ -238,15 +251,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     provenanceNote = provenanceNote
                 )
                 setProcessing(JobStage.DONE, 1f, 1f, started, jobId, active = false)
-                recordHistory(image, info, provenance)
+                val entry = historyEntry(image, info.format, provenance, "Local analysis")
+                currentHistoryId = entry.id
+                _history.value = historyStore.add(entry.copy(thumbFile = saveThumbnail(image)))
             } catch (c: CancellationException) {
-                _analysis.update { it.copy(busy = false, error = "Analysis cancelled. The original file was not modified.") }
-                setProcessing(JobStage.CANCELLED, 0f, 0f, started, jobId, active = false)
-            } catch (e: Exception) {
-                _analysis.update { it.copy(busy = false, error = friendly(e)) }
-                setProcessing(JobStage.FAILED, 0f, 0f, started, jobId, active = false)
+                // A newer job may already own the screen; never overwrite its state.
+                if (activeJobId == jobId) {
+                    _analysis.update { it.copy(busy = false, error = "Analysis cancelled. The original file was not modified.") }
+                    setProcessing(JobStage.CANCELLED, 0f, 0f, started, jobId, active = false)
+                }
+            } catch (e: Throwable) {
+                if (activeJobId == jobId) {
+                    _analysis.update { it.copy(busy = false, error = friendly(e)) }
+                    setProcessing(JobStage.FAILED, 0f, 0f, started, jobId, active = false)
+                }
             } finally {
-                activeJobId = null
+                if (activeJobId == jobId) activeJobId = null
             }
         }
     }
@@ -254,48 +274,45 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelProcessing() {
         activeJobId?.let { repo.abort(it) }
         activeJob?.cancel()
-        batchJob?.cancel()
-        _batch.update { it.copy(running = false) }
         _processing.update { it.copy(active = false, stage = JobStage.CANCELLED) }
     }
 
-    private fun recordHistory(image: LoadedImage, info: SessionInfo, provenance: String) {
-        viewModelScope.launch {
-            val thumb = historyStore.saveThumbnail(image.bitmap)
-            val entry = HistoryEntry(
-                id = currentHistoryId ?: UUID.randomUUID().toString(),
-                timestamp = System.currentTimeMillis(),
-                displayName = info.displayName,
-                format = info.format,
-                width = info.width,
-                height = info.height,
-                provenanceStatus = provenance,
-                ssim = null,
-                psnr = null,
-                thumbFile = thumb,
-                outputUri = null,
-                note = "Local analysis"
-            )
-            currentHistoryId = entry.id
-            _history.value = historyStore.add(entry)
-        }
+    private fun historyEntry(image: LoadedImage, format: String, provenance: String, note: String) = HistoryEntry(
+        id = UUID.randomUUID().toString(),
+        timestamp = System.currentTimeMillis(),
+        displayName = image.displayName,
+        format = format,
+        width = image.width,
+        height = image.height,
+        provenanceStatus = provenance,
+        ssim = null,
+        psnr = null,
+        thumbFile = null,
+        outputUri = null,
+        note = note
+    )
+
+    /** A missing thumbnail must not turn a finished analysis into a failure. */
+    private suspend fun saveThumbnail(image: LoadedImage): String? = try {
+        historyStore.saveThumbnail(image.bitmap)
+    } catch (c: CancellationException) {
+        throw c
+    } catch (e: Exception) {
+        null
     }
 
     fun deleteHistory(id: String) = viewModelScope.launch {
         _history.value = historyStore.delete(id)
     }
 
-    fun newImageSelection() {
-        _analysis.value = AnalysisUi()
-        _result.value = ResultUi()
-        currentImage = null
-        currentHistoryId = null
-    }
-
     // ----------------------------------------------------------------- result
 
     fun openResult() {
         val image = currentImage ?: return
+        // Going back and reopening the same image keeps the adjusted copy.
+        if (_result.value.available && _result.value.before === image.bitmap) return
+        val inspected = _analysis.value.inspection?.format
+        val prefs = _settings.value
         _result.value = ResultUi(
             available = true,
             before = image.bitmap,
@@ -303,10 +320,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             outputBuffer = image.buffer,
             outputWidth = image.width,
             outputHeight = image.height,
-            quality = null,
-            restored = false
+            hasAlpha = image.hasAlpha,
+            sourceFormat = inspected?.takeIf { it != "Unknown" } ?: image.format,
+            exportSettings = ExportSettings(
+                format = runCatching { ExportFormat.valueOf(prefs.defaultFormat) }.getOrDefault(ExportFormat.KEEP),
+                jpegQuality = prefs.jpegQuality
+            )
         )
     }
+
+    fun updateRestore(settings: RestoreSettings) = _result.update { it.copy(restore = settings) }
 
     fun resetRestore() {
         val image = currentImage ?: return
@@ -316,17 +339,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 outputBuffer = image.buffer,
                 outputWidth = image.width,
                 outputHeight = image.height,
+                restore = RestoreSettings(),
                 quality = null,
                 restored = false,
                 ops = emptyList(),
-                message = null
+                message = null,
+                error = null
             )
         }
     }
 
-    fun applyRestore(settings: RestoreSettings) {
+    fun applyRestore() {
         val image = currentImage ?: return
-        if (_result.value.busy) return
+        val settings = _result.value.restore
+        if (_result.value.busy || _processing.value.active) return
         if (settings.isNoOp) {
             resetRestore()
             return
@@ -334,11 +360,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val jobId = UUID.randomUUID().toString()
         activeJobId = jobId
         val started = SystemClock.elapsedRealtime()
-        setProcessing(JobStage.RESTORING, 0f, 0.05f, started, jobId)
+        beginProcessing(JobStage.RESTORING, 0.05f, started, jobId)
         _result.update { it.copy(busy = true, error = null, message = null) }
         activeJob = viewModelScope.launch {
             try {
-                val output = repo.copyBuffer(image.buffer)
+                val output = withContext(Dispatchers.Default) { repo.copyBuffer(image.buffer) }
                 val json = repo.restore(output, image.width, image.height, settings, jobId) { _, done, total ->
                     val fraction = if (total > 0) done.toFloat() / total else 0f
                     setProcessing(JobStage.RESTORING, fraction, 0.05f + 0.55f * fraction, started, jobId)
@@ -350,7 +376,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     buildList { if (arr != null) for (i in 0 until arr.length()) add(arr.getString(i)) }
                 }.getOrDefault(emptyList())
                 val bitmap = withContext(Dispatchers.Default) {
-                    repo.bitmapFromBuffer(output, image.width, image.height)
+                    repo.previewFromBuffer(output, image.width, image.height, image.hasAlpha)
                 }
                 _result.update {
                     it.copy(
@@ -369,11 +395,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             } catch (c: CancellationException) {
                 _result.update { it.copy(busy = false, error = "Restoration cancelled.") }
                 setProcessing(JobStage.CANCELLED, 0f, 0f, started, jobId, active = false)
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 _result.update { it.copy(busy = false, error = friendly(e)) }
                 setProcessing(JobStage.FAILED, 0f, 0f, started, jobId, active = false)
             } finally {
-                activeJobId = null
+                if (activeJobId == jobId) activeJobId = null
             }
         }
     }
@@ -382,124 +408,76 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _result.update { it.copy(exportSettings = settings) }
     }
 
-    /** Target format after applying the "keep source" rule. Used by legacy SAF export. */
-    fun resolvedTargetFormat(): ExportFormat {
-        val requested = _result.value.exportSettings.format
-        val sourceFormat = currentImage?.format ?: "PNG"
-        return when {
-            requested != ExportFormat.KEEP -> requested
-            sourceFormat == "JPEG" -> ExportFormat.JPEG
-            sourceFormat == "WEBP" -> ExportFormat.WEBP
-            else -> ExportFormat.PNG
-        }
+    /** Writes the working pixels to a user-chosen document (API 26–28 path). */
+    fun exportToDocument(uri: Uri) = export("Saved to chosen location") { bytes, _, _ ->
+        writeDocument(uri, bytes)
+        uri
     }
 
-    /** Writes the current working pixels to a user-chosen SAF document (API 26–28 path). */
-    fun exportToDocument(uri: Uri) {
+    fun exportToGallery() = export("Saved to Gallery/PixelEngine") { bytes, target, name ->
+        ImageExporter.export(getApplication(), bytes, target.mime, target.extension, name)
+    }
+
+    private fun export(savedLabel: String, write: suspend (ByteArray, ExportFormat, String) -> Uri) {
         val state = _result.value
-        val buffer = state.outputBuffer ?: currentImage?.buffer ?: return
+        val buffer = state.outputBuffer ?: return
         if (state.busy) return
-        val target = resolvedTargetFormat()
+        val name = currentImage?.displayName ?: "image"
+        val historyId = currentHistoryId
+        val target = state.targetFormat
+        _result.update { it.copy(busy = true, error = null, message = null) }
         viewModelScope.launch {
-            _result.update { it.copy(busy = true, error = null) }
             try {
-                val bytes = encodeToBytes(target, buffer, state.outputWidth, state.outputHeight, state.exportSettings)
-                withContext(Dispatchers.IO) {
-                    getApplication<android.app.Application>().contentResolver
-                        .openOutputStream(uri, "w")?.use { it.write(bytes) }
-                        ?: throw IllegalStateException("Unable to open the chosen destination")
-                }
-                _result.update {
-                    it.copy(
-                        busy = false,
-                        savedUri = uri,
-                        message = "Saved to chosen location • ${bytes.size / 1024} KB • ${target.label}"
-                    )
-                }
-                updateHistoryAfterExport(uri, target)
-            } catch (e: Exception) {
-                _result.update { it.copy(busy = false, error = friendly(e)) }
-            }
-        }
-    }
-
-    private suspend fun updateHistoryAfterExport(uri: Uri, target: ExportFormat) {
-        val id = currentHistoryId ?: return
-        val entry = _history.value.firstOrNull { it.id == id } ?: return
-        _history.value = historyStore.update(
-            entry.copy(
-                ssim = _result.value.quality?.ssim,
-                psnr = _result.value.quality?.psnr,
-                outputUri = uri.toString(),
-                note = "Exported ${target.label}"
-            )
-        )
-    }
-
-    fun exportToGallery() {
-        val state = _result.value
-        val buffer = state.outputBuffer ?: currentImage?.buffer ?: return
-        val width = state.outputWidth
-        val height = state.outputHeight
-        val sourceFormat = currentImage?.format ?: "PNG"
-        val requested = state.exportSettings.format
-        val target = when {
-            requested != ExportFormat.KEEP -> requested
-            sourceFormat == "JPEG" -> ExportFormat.JPEG
-            sourceFormat == "WEBP" -> ExportFormat.WEBP
-            else -> ExportFormat.PNG
-        }
-        viewModelScope.launch {
-            _result.update { it.copy(busy = true, error = null) }
-            try {
-                val bytes = encodeToBytes(target, buffer, width, height, state.exportSettings)
-                val uri = ImageExporter.export(
-                    getApplication(), bytes, target.mime, target.extension,
-                    currentImage?.displayName ?: "image"
+                val bytes = encodeToBytes(
+                    target, buffer, state.outputWidth, state.outputHeight, state.hasAlpha, state.exportSettings
                 )
+                val uri = write(bytes, target, name)
                 _result.update {
                     it.copy(
                         busy = false,
                         savedUri = uri,
-                        message = "Saved to Gallery/PixelEngine • ${bytes.size / 1024} KB • ${target.label}"
+                        message = "$savedLabel • ${maxOf(1, bytes.size / 1024)} KB • ${target.label}"
                     )
                 }
-                currentHistoryId?.let { id ->
-                    val entry = _history.value.firstOrNull { it.id == id }
-                    if (entry != null) {
-                        _history.value = historyStore.update(
-                            entry.copy(
-                                ssim = state.quality?.ssim,
-                                psnr = state.quality?.psnr,
-                                outputUri = uri.toString(),
-                                note = "Exported ${target.label}"
-                            )
+                _history.value.firstOrNull { it.id == historyId }?.let { entry ->
+                    _history.value = historyStore.update(
+                        entry.copy(
+                            ssim = state.quality?.ssim,
+                            psnr = state.quality?.takeUnless { it.psnrInfinite }?.psnr,
+                            outputUri = uri.toString(),
+                            note = "Exported ${target.label}"
                         )
-                    }
+                    )
                 }
-            } catch (e: Exception) {
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Throwable) {
                 _result.update { it.copy(busy = false, error = friendly(e)) }
             }
         }
+    }
+
+    private suspend fun writeDocument(uri: Uri, bytes: ByteArray) = withContext(Dispatchers.IO) {
+        getApplication<Application>().contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
+            ?: throw IllegalStateException("Unable to open the chosen destination")
     }
 
     fun shareResult() {
         val state = _result.value
         val buffer = state.outputBuffer ?: return
-        val sourceFormat = currentImage?.format ?: "PNG"
-        val target = when {
-            state.exportSettings.format != ExportFormat.KEEP -> state.exportSettings.format
-            sourceFormat == "JPEG" -> ExportFormat.JPEG
-            sourceFormat == "WEBP" -> ExportFormat.WEBP
-            else -> ExportFormat.PNG
-        }
+        if (state.busy) return
+        val target = state.targetFormat
+        _result.update { it.copy(busy = true, error = null) }
         viewModelScope.launch {
-            _result.update { it.copy(busy = true, error = null) }
             try {
-                val bytes = encodeToBytes(target, buffer, state.outputWidth, state.outputHeight, state.exportSettings)
+                val bytes = encodeToBytes(
+                    target, buffer, state.outputWidth, state.outputHeight, state.hasAlpha, state.exportSettings
+                )
                 val uri = ImageExporter.prepareShare(getApplication(), bytes, target.mime, target.extension)
                 _result.update { it.copy(busy = false, shareUri = uri, shareMime = target.mime) }
-            } catch (e: Exception) {
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Throwable) {
                 _result.update { it.copy(busy = false, error = friendly(e)) }
             }
         }
@@ -513,11 +491,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         buffer: ByteBuffer,
         width: Int,
         height: Int,
+        hasAlpha: Boolean,
         settings: ExportSettings
     ): ByteArray {
         return if (target == ExportFormat.WEBP) {
             withContext(Dispatchers.Default) {
-                val bitmap = repo.bitmapFromBuffer(buffer, width, height)
+                val bitmap = repo.bitmapFromBuffer(buffer, width, height, hasAlpha)
                 val out = ByteArrayOutputStream()
                 val format = if (android.os.Build.VERSION.SDK_INT >= 30) {
                     Bitmap.CompressFormat.WEBP_LOSSY
@@ -525,7 +504,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     @Suppress("DEPRECATION")
                     Bitmap.CompressFormat.WEBP
                 }
-                bitmap.compress(format, settings.jpegQuality, out)
+                val ok = bitmap.compress(format, settings.jpegQuality, out)
+                bitmap.recycle()
+                if (!ok || out.size() == 0) throw EngineException("E_ENCODE", "The platform WebP encoder failed")
                 out.toByteArray()
             }
         } else {
@@ -535,18 +516,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // -------------------------------------------------------------- engine lab
 
-    fun labLoad(uri: Uri) {
-        if (_lab.value.busy) return
+    fun labLoad(uri: Uri, key: String, strength: Int) {
+        if (_lab.value.busy || _lab.value.detecting) return
         _lab.value = LabUi(busy = true)
         viewModelScope.launch {
             try {
                 val image = repo.loadImage(uri, _settings.value.maxPixels)
-                val report = repo.analyze(image, UUID.randomUUID().toString()) { _, _, _ -> }
-                val originalDetect = repo.detect(image.buffer, image.width, image.height, "pe-lab-key", 40)
+                val originalDetect = repo.detect(image.buffer, image.width, image.height, key, strength)
                 _lab.value = LabUi(
                     busy = false,
                     original = image,
-                    report = report,
                     detectOriginal = originalDetect,
                     message = "Loaded ${image.displayName} (${image.width}×${image.height}). Research mode uses our own test encoder only."
                 )
@@ -562,11 +541,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _lab.update { it.copy(busy = true, error = null, message = null) }
         viewModelScope.launch {
             try {
-                val marked = repo.copyBuffer(original.buffer)
+                val marked = withContext(Dispatchers.Default) { repo.copyBuffer(original.buffer) }
                 val embed = repo.embed(marked, original.width, original.height, key, strength) { _, _, _ -> }
                 val quality = repo.compare(original.buffer, marked, original.width, original.height)
                 val bitmap = withContext(Dispatchers.Default) {
-                    repo.bitmapFromBuffer(marked, original.width, original.height)
+                    repo.previewFromBuffer(marked, original.width, original.height, original.hasAlpha)
                 }
                 val detect = repo.detect(marked, original.width, original.height, key, strength)
                 _lab.update {
@@ -607,24 +586,55 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun labClearMark() {
         _lab.update {
-            it.copy(markedBuffer = null, markedBitmap = null, embed = null, quality = null, detectMarked = null)
+            it.copy(
+                markedBuffer = null, markedBitmap = null, embed = null, quality = null, detectMarked = null,
+                message = null, error = null
+            )
         }
     }
 
-    fun clearLab() {
-        _lab.value = LabUi()
+    /**
+     * Saves the marked copy as lossless PNG so it can be re-imported, edited and measured again.
+     * [document] is the user-chosen destination on API 26–28; null writes to the gallery.
+     */
+    fun labSaveMarked(document: Uri? = null) {
+        val lab = _lab.value
+        val image = lab.original ?: return
+        val marked = lab.markedBuffer ?: return
+        if (lab.busy) return
+        _lab.update { it.copy(busy = true, error = null, message = null) }
+        viewModelScope.launch {
+            try {
+                val png = ExportFormat.PNG
+                val bytes = encodeToBytes(png, marked, image.width, image.height, image.hasAlpha, ExportSettings(png))
+                if (document != null) writeDocument(document, bytes)
+                else ImageExporter.export(
+                    getApplication(), bytes, png.mime, png.extension,
+                    image.displayName.substringBeforeLast('.') + "_marked.png"
+                )
+                _lab.update { it.copy(busy = false, message = "Marked copy saved as PNG (${maxOf(1, bytes.size / 1024)} KB).") }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Throwable) {
+                _lab.update { it.copy(busy = false, error = friendly(e)) }
+            }
+        }
     }
 
     // ------------------------------------------------------------------ batch
 
     fun addBatchUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
-        val existing = _batch.value.items.map { it.uri.toString() }.toSet()
-        val additions = uris.filter { it.toString() !in existing }.map {
-            val name = repo.fileMeta(it).first
-            BatchItem(UUID.randomUUID().toString(), it, name)
+        viewModelScope.launch {
+            // Provider queries can block, so they stay off the main thread.
+            val candidates = withContext(Dispatchers.IO) {
+                uris.distinct().map { BatchItem(UUID.randomUUID().toString(), it, repo.fileMeta(it).first) }
+            }
+            _batch.update { state ->
+                val existing = state.items.map { it.uri }.toSet()
+                state.copy(items = state.items + candidates.filter { it.uri !in existing }, error = null)
+            }
         }
-        _batch.update { it.copy(items = it.items + additions, error = null) }
     }
 
     fun removeBatchItem(id: String) {
@@ -649,34 +659,42 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             )
         }
+        val previous = batchJob
         batchJob = viewModelScope.launch {
+            previous?.join()  // a cancelled run may still be unwinding
             var index = 0
             while (index < _batch.value.items.size) {
                 val item = _batch.value.items[index]
                 if (item.state != BatchState.QUEUED) { index++; continue }
                 _batch.update { it.copy(currentIndex = index) }
                 updateBatchItem(item.id) { it.copy(state = BatchState.RUNNING, detail = "Decoding…") }
-                var jobId: String? = null
+                val jobId = UUID.randomUUID().toString()
+                batchJobId = jobId
                 try {
                     val image = repo.loadImage(item.uri, _settings.value.maxPixels)
-                    jobId = UUID.randomUUID().toString()
-                    activeJobId = jobId
                     updateBatchItem(item.id) { it.copy(detail = "Analyzing…") }
                     val report = repo.analyze(image, jobId) { _, _, _ -> }
                     val inspection = repo.inspect(item.uri, image.displayName)
                     updateBatchItem(item.id) {
                         it.copy(
                             state = BatchState.DONE,
-                            detail = "Noise σ ${"%.2f".format(report.pixel.noiseSigma)} • FFT ${report.frequency.fftSize} • C2PA ${if (inspection.presence.c2pa) "present" else "not found"}"
+                            detail = "Tap to open • Noise σ ${"%.2f".format(report.pixel.noiseSigma)} • FFT ${report.frequency.fftSize} • C2PA ${if (inspection.presence.c2pa) "present" else "not found"}"
                         )
                     }
+                    val provenance = if (inspection.presence.c2pa) "Unsupported" else "Not Found"
+                    val format = inspection.format.takeIf { it != "Unknown" } ?: image.format
+                    val entry = historyEntry(image, format, provenance, "Batch analysis")
+                    _history.value = historyStore.add(entry.copy(thumbFile = saveThumbnail(image)))
                 } catch (c: CancellationException) {
-                    updateBatchItem(item.id) { it.copy(state = BatchState.CANCELLED, detail = "Cancelled") }
+                    // The item may already be finished, or re-queued by a retry while this run unwinds.
+                    updateBatchItem(item.id) {
+                        if (it.state == BatchState.RUNNING) it.copy(state = BatchState.CANCELLED, detail = "Cancelled") else it
+                    }
                     throw c
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     updateBatchItem(item.id) { it.copy(state = BatchState.FAILED, detail = friendly(e)) }
                 } finally {
-                    activeJobId = null
+                    batchJobId = null
                 }
                 index++
             }
@@ -685,7 +703,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cancelBatch() {
-        activeJobId?.let { repo.abort(it) }
+        batchJobId?.let { repo.abort(it) }
         batchJob?.cancel()
         _batch.update { state ->
             state.copy(
@@ -719,6 +737,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // ----------------------------------------------------------------- helpers
 
+    private fun beginProcessing(stage: JobStage, overall: Float, startedAt: Long, jobId: String) {
+        _processing.value = ProcessingUi(
+            active = true, stage = stage, overall = overall, startedAt = startedAt, jobId = jobId
+        )
+    }
+
+    /** Updates the running job. Late callbacks from a cancelled or replaced job are dropped. */
     private fun setProcessing(
         stage: JobStage,
         stageFraction: Float,
@@ -727,14 +752,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         jobId: String?,
         active: Boolean = true
     ) {
-        _processing.value = ProcessingUi(
-            active = active,
-            stage = stage,
-            stageFraction = stageFraction.coerceIn(0f, 1f),
-            overall = overall.coerceIn(0f, 1f),
-            startedAt = startedAt,
-            jobId = jobId
-        )
+        _processing.update { current ->
+            if (current.jobId != jobId || (active && !current.active)) current
+            else current.copy(
+                active = active,
+                stage = stage,
+                stageFraction = stageFraction.coerceIn(0f, 1f),
+                // Progress only moves forward while a job runs.
+                overall = if (active) maxOf(current.overall, overall.coerceIn(0f, 1f)) else overall,
+                startedAt = startedAt
+            )
+        }
     }
 
     private fun buildRows(
@@ -745,14 +773,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         report: AnalysisReport
     ): List<AnalysisRow> {
         val rows = mutableListOf<AnalysisRow>()
+        val hasExif = exif.present || inspection.presence.exif
         rows += AnalysisRow(
             "File structure",
-            if (inspection.structurallyValid) AnalysisStatus.VALID else AnalysisStatus.ERROR,
+            when {
+                inspection.structurallyValid -> AnalysisStatus.VALID
+                // The platform decoded it, but no container walk exists for this format.
+                inspection.segments.isEmpty() -> AnalysisStatus.UNSUPPORTED
+                else -> AnalysisStatus.ERROR
+            },
             "${inspection.format} • ${inspection.segments.size} container segments" +
                 if (inspection.truncatedPrefix) " • prefix inspected" else "",
             details = listOf(
                 "Container" to "${inspection.format} (${inspection.mime})",
-                "Declared size" to "${inspection.width}×${inspection.height}",
+                "Declared size" to
+                    if (inspection.width > 0) "${inspection.width}×${inspection.height}" else "Not reported",
                 "Decoded size" to "${image.width}×${image.height}",
                 "Pixel layout" to inspection.detail
             ) + inspection.segments.take(8).map { it.name to "${it.bytes} bytes" } +
@@ -760,12 +795,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         )
         rows += AnalysisRow(
             "EXIF",
-            if (exif.present) AnalysisStatus.PRESENT else AnalysisStatus.NOT_FOUND,
-            if (exif.present) {
-                "${exif.values.size} fields" +
-                    if (exif.gpsPresent) " • GPS present" else ""
-            } else "No EXIF block found",
-            details = exif.values.entries.map { it.key to it.value } +
+            if (hasExif) AnalysisStatus.PRESENT else AnalysisStatus.NOT_FOUND,
+            when {
+                !hasExif -> "No EXIF block found"
+                exif.values.isEmpty() -> "EXIF block found; none of the summarized fields are set"
+                else -> "${exif.values.size} fields" + if (exif.gpsPresent) " • GPS present" else ""
+            },
+            details = if (!hasExif) emptyList() else exif.values.entries.map { it.key to it.value } +
                 if (exif.gpsPresent) listOf("GPS" to "Location metadata present (values intentionally not shown by default)") else emptyList()
         )
         rows += AnalysisRow(
@@ -833,7 +869,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return rows
     }
 
-    private fun friendly(e: Exception): String {
+    private fun friendly(e: Throwable): String {
+        if (e is OutOfMemoryError) {
+            return "Not enough memory for this image. Close other apps, or lower the memory budget in Settings to reject images this large."
+        }
         if (e is EngineException) {
             return when (e.code) {
                 "E_CANCELLED" -> "Job cancelled. The original file was left untouched."
@@ -848,6 +887,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         activeJobId?.let { repo.abort(it) }
+        batchJobId?.let { repo.abort(it) }
         super.onCleared()
     }
 }

@@ -11,7 +11,7 @@ struct RestoreParams {
     int sharpen = 0;            // 0..100 unsharp mask
     int contrast = 0;           // -100..100
     int saturation = 0;         // -100..100
-    int artifactReduction = 0;  // 0..100 smoothing near compression blocks
+    int artifactReduction = 0;  // 0..100 deblocking along the 8x8 JPEG grid
 };
 
 RestoreParams restoreParamsFromJson(const std::string& json);

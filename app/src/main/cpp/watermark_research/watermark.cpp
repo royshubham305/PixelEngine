@@ -279,7 +279,7 @@ std::string watermarkEmbedJson(const WatermarkResult& r, const WatermarkResult& 
     j.field("blocksMarked", r.blocksMarked);
     j.field("blocksSkipped", r.blocksSkipped);
     j.field("keyHash", r.keyHash);
-    j.field("detectAfterEmbed", watermarkDetectJson(after));
+    j.fieldRaw("detectAfterEmbed", watermarkDetectJson(after));
     std::string note =
         "Editing and recompression may alter the signal. This is research tooling, not a removal product.";
     if (r.blocksMarked == 0) {

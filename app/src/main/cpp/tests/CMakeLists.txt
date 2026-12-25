@@ -41,3 +41,22 @@ target_include_directories(pe_fixture_tests PRIVATE
 )
 
 target_compile_options(pe_fixture_tests PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
+
+add_executable(pe_regression_tests
+    regression_tests.cpp
+    ../decoder/decoder.cpp
+    ../metadata/inspector.cpp
+    ../pixel_analysis/pixel_analysis.cpp
+    ../frequency_analysis/frequency_analysis.cpp
+    ../watermark_research/watermark.cpp
+    ../restoration/restoration.cpp
+    ../quality/quality.cpp
+    ../encoder/encoder.cpp
+)
+
+target_include_directories(pe_regression_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_CURRENT_SOURCE_DIR}/../stb
+)
+
+target_compile_options(pe_regression_tests PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)

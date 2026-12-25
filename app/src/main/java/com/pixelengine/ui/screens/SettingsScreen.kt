@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pixelengine.BuildConfig
 import com.pixelengine.domain.ExportFormat
+import com.pixelengine.repository.AppSettings
 import com.pixelengine.ui.components.InfoRow
 import com.pixelengine.ui.components.PeTopBar
 import com.pixelengine.ui.components.SectionCard
@@ -46,10 +47,14 @@ import com.pixelengine.ui.theme.TextSecondary
 import com.pixelengine.viewmodel.AppViewModel
 import kotlin.math.roundToInt
 
+/** The engine rejects images above 64 MP, so a larger budget would have no effect. */
+private const val MAX_BUDGET_MB = 512
+
 @Composable
 fun SettingsScreen(vm: AppViewModel) {
     val settings by vm.settings.collectAsStateWithLifecycle()
-    var budget by remember(settings.memoryBudgetMb) { mutableIntStateOf(settings.memoryBudgetMb) }
+    var budget by remember(settings.memoryBudgetMb) { mutableIntStateOf(settings.memoryBudgetMb.coerceAtMost(MAX_BUDGET_MB)) }
+    var quality by remember(settings.jpegQuality) { mutableIntStateOf(settings.jpegQuality) }
 
     Column(Modifier.fillMaxSize()) {
         PeTopBar(title = "Settings", subtitle = "Offline by design")
@@ -110,11 +115,12 @@ fun SettingsScreen(vm: AppViewModel) {
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text("JPEG / WebP quality", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-                    Text("${settings.jpegQuality}", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                    Text("$quality", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
                 }
                 Slider(
-                    value = settings.jpegQuality.toFloat(),
-                    onValueChange = { vm.updateJpegQuality(it.roundToInt().coerceIn(60, 100)) },
+                    value = quality.toFloat(),
+                    onValueChange = { quality = it.roundToInt().coerceIn(60, 100) },
+                    onValueChangeFinished = { vm.updateJpegQuality(quality) },
                     valueRange = 60f..100f
                 )
                 Text(
@@ -138,10 +144,10 @@ fun SettingsScreen(vm: AppViewModel) {
                     value = budget.toFloat(),
                     onValueChange = { budget = (it / 32f).roundToInt() * 32 },
                     onValueChangeFinished = { vm.updateMemoryBudget(budget) },
-                    valueRange = 128f..2048f
+                    valueRange = 128f..MAX_BUDGET_MB.toFloat()
                 )
-                val mp = (budget.toLong() * 1024L * 1024L / 8L) / 1_000_000L
-                InfoRow("Approximate pixel budget", "≈ $mp megapixels")
+                val mp = AppSettings(memoryBudgetMb = budget).maxPixels / 1_000_000L
+                InfoRow("Approximate pixel budget", "≈ $mp megapixels per image")
                 Spacer(Modifier.height(6.dp))
                 Text(
                     "Images above the budget are rejected before decoding with a clear error instead of " +

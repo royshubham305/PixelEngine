@@ -57,6 +57,7 @@ class HistoryStore(private val context: Context) {
         mutex.withLock {
             readLocked().forEach { e -> e.thumbFile?.let { runCatching { File(it).delete() } } }
             writeLocked(emptyList())
+            thumbDir.listFiles()?.forEach { it.delete() }
             emptyList()
         }
     }
@@ -124,10 +125,12 @@ class HistoryStore(private val context: Context) {
                 }
             )
         }
-        file.writeText(arr.toString())
-    }
-
-    fun clearCache() {
-        thumbDir.listFiles()?.forEach { runCatching { it.delete() } }
+        // Write-then-rename: a crash mid-write must not wipe the history.
+        val tmp = File(file.parentFile, file.name + ".tmp")
+        tmp.writeText(arr.toString())
+        if (!tmp.renameTo(file)) {
+            file.writeText(arr.toString())
+            tmp.delete()
+        }
     }
 }

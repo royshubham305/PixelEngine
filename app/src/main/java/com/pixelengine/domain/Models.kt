@@ -10,7 +10,6 @@ enum class JobStage(val label: String) {
     INSPECTING("Inspecting metadata"),
     PIXEL_ANALYSIS("Pixel analysis"),
     FREQUENCY_ANALYSIS("Frequency analysis"),
-    WATERMARK_RESEARCH("Experimental detector"),
     RESTORING("Applying restoration"),
     QUALITY("Verifying quality"),
     ENCODING("Encoding export"),
@@ -142,6 +141,7 @@ data class DetectionResult(
     val detectorScope: String,
     val status: String,
     val blocksEvaluated: Long,
+    val blocksSkipped: Long,
     val matchRate: Double,
     val ber: Double,
     val zScore: Double,
@@ -196,8 +196,17 @@ enum class ExportFormat(val label: String, val mime: String, val extension: Stri
 data class ExportSettings(
     val format: ExportFormat = ExportFormat.KEEP,
     val jpegQuality: Int = 95,
-    val backgroundColor: Int = 0xFF101216.toInt()
+    /** Color behind transparent pixels when exporting to JPEG. */
+    val backgroundColor: Int = 0xFFFFFFFF.toInt()
 )
+
+/** Resolves "keep source format" against the detected container; PNG is the lossless fallback. */
+fun resolveExportFormat(requested: ExportFormat, sourceFormat: String?): ExportFormat = when {
+    requested != ExportFormat.KEEP -> requested
+    sourceFormat.equals("JPEG", ignoreCase = true) || sourceFormat.equals("JPG", ignoreCase = true) -> ExportFormat.JPEG
+    sourceFormat.equals("WebP", ignoreCase = true) -> ExportFormat.WEBP
+    else -> ExportFormat.PNG
+}
 
 data class AnalysisRow(
     val label: String,
@@ -233,7 +242,9 @@ data class LoadedImage(
     val hasAlpha: Boolean,
     val orientationLabel: String,
     val colorSpace: String,
+    /** Display copy, downscaled for large images. Never used as a pixel source. */
     val bitmap: Bitmap,
+    /** Full-resolution straight-alpha RGBA8 pixels. */
     val buffer: ByteBuffer,
     val exifOrientationApplied: Boolean
 )

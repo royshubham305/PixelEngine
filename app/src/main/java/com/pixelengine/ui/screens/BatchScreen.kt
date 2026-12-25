@@ -29,7 +29,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -43,7 +42,8 @@ import com.pixelengine.ui.components.PeTopBar
 import com.pixelengine.ui.components.SectionCard
 import com.pixelengine.ui.components.StatusChip
 import com.pixelengine.ui.theme.Accent
-import com.pixelengine.ui.theme.AccentDeep
+import com.pixelengine.ui.theme.AccentButton
+import com.pixelengine.ui.theme.OnAccentButton
 import com.pixelengine.ui.theme.Danger
 import com.pixelengine.ui.theme.SurfaceCard
 import com.pixelengine.ui.theme.SurfaceHigh
@@ -54,7 +54,8 @@ import com.pixelengine.viewmodel.AppViewModel
 import com.pixelengine.viewmodel.BatchItem
 
 @Composable
-fun BatchScreen(vm: AppViewModel) {
+fun BatchScreen(vm: AppViewModel, onOpenAnalysis: () -> Unit) {
+    val processing by vm.processing.collectAsStateWithLifecycle()
     val batch by vm.batch.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
 
@@ -99,7 +100,7 @@ fun BatchScreen(vm: AppViewModel) {
                             .weight(1f)
                             .height(48.dp),
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = AccentDeep)
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentButton, contentColor = OnAccentButton)
                     ) {
                         Icon(Icons.Outlined.AddPhotoAlternate, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
@@ -138,7 +139,7 @@ fun BatchScreen(vm: AppViewModel) {
                         }
                         Spacer(Modifier.height(10.dp))
                         LinearProgressIndicator(
-                            progress = { if (total > 0) done.toFloat() / total else 0f },
+                            progress = { if (total > 0) (done + failed).toFloat() / total else 0f },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(6.dp),
@@ -150,7 +151,7 @@ fun BatchScreen(vm: AppViewModel) {
                             onClick = vm::cancelBatch,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Cancel batch")
+                            Text("Cancel batch", color = TextPrimary)
                         }
                     }
                 }
@@ -166,7 +167,7 @@ fun BatchScreen(vm: AppViewModel) {
                             .weight(1f)
                             .height(48.dp),
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = AccentDeep)
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentButton, contentColor = OnAccentButton)
                     ) {
                         Text("Start analysis", fontWeight = FontWeight.SemiBold)
                     }
@@ -211,7 +212,11 @@ fun BatchScreen(vm: AppViewModel) {
                         index = index,
                         isCurrent = batch.running && index == batch.currentIndex,
                         onRemove = { vm.removeBatchItem(item.id) },
-                        canRemove = !batch.running
+                        canRemove = !batch.running,
+                        onOpen = {
+                            vm.analyze(item.uri)
+                            onOpenAnalysis()
+                        }.takeIf { item.state == BatchState.DONE && !batch.running && !processing.active }
                     )
                     Spacer(Modifier.height(8.dp))
                 }
@@ -228,7 +233,8 @@ private fun BatchRow(
     index: Int,
     isCurrent: Boolean,
     canRemove: Boolean,
-    onRemove: () -> Unit
+    onRemove: () -> Unit,
+    onOpen: (() -> Unit)?
 ) {
     val label = when (item.state) {
         BatchState.QUEUED -> "Queued"
@@ -247,6 +253,8 @@ private fun BatchRow(
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = if (isCurrent) SurfaceHigh else SurfaceCard,
+        onClick = onOpen ?: {},
+        enabled = onOpen != null,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(

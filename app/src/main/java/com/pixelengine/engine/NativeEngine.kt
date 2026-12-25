@@ -78,6 +78,9 @@ object NativeEngine {
         backgroundColor: Int
     ): ByteArray
 
+    /** Converts between premultiplied (Android bitmaps) and straight alpha (engine) in place. */
+    external fun nativeConvertAlpha(buffer: ByteBuffer, width: Int, height: Int, premultiply: Boolean): Boolean
+
     external fun nativeAbort(jobId: String): Boolean
 }
 

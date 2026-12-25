@@ -1,8 +1,11 @@
 package com.pixelengine.ui.screens
 
 import android.graphics.BitmapFactory
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,10 +39,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pixelengine.domain.HistoryEntry
+import com.pixelengine.storage.ImageExporter
 import com.pixelengine.ui.components.EmptyState
 import com.pixelengine.ui.components.PeTopBar
 import com.pixelengine.ui.components.StatusChip
@@ -114,7 +119,6 @@ fun GalleryScreen(vm: AppViewModel) {
                 TextButton(
                     onClick = {
                         vm.clearHistory()
-                        vm.clearCache()
                         confirmClear = false
                     }
                 ) { Text("Clear history", color = Danger) }
@@ -128,6 +132,7 @@ fun GalleryScreen(vm: AppViewModel) {
 
 @Composable
 private fun HistoryCard(entry: HistoryEntry, onDelete: () -> Unit) {
+    val context = LocalContext.current
     Surface(shape = RoundedCornerShape(16.dp), color = SurfaceCard, modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.Top) {
             val thumb = remember(entry.thumbFile) {
@@ -184,6 +189,25 @@ private fun HistoryCard(entry: HistoryEntry, onDelete: () -> Unit) {
                             color = TextSecondary
                         )
                     }
+                }
+                val exported = entry.outputUri
+                if (exported != null) {
+                    Text(
+                        "Open export",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                val opened = runCatching {
+                                    context.startActivity(ImageExporter.viewIntent(Uri.parse(exported)))
+                                }.isSuccess
+                                if (!opened) {
+                                    Toast.makeText(context, "The exported file is no longer available", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            .padding(vertical = 12.dp, horizontal = 4.dp)
+                    )
                 }
                 if (entry.note.isNotBlank()) {
                     Spacer(Modifier.height(4.dp))

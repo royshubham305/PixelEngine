@@ -6,6 +6,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,7 +53,8 @@ import com.pixelengine.ui.components.PeTopBar
 import com.pixelengine.ui.components.SectionCard
 import com.pixelengine.ui.components.StatusChip
 import com.pixelengine.ui.theme.Accent
-import com.pixelengine.ui.theme.AccentDeep
+import com.pixelengine.ui.theme.AccentButton
+import com.pixelengine.ui.theme.OnAccentButton
 import com.pixelengine.ui.theme.Danger
 import com.pixelengine.ui.theme.SurfaceHigh
 import com.pixelengine.ui.theme.TextPrimary
@@ -73,6 +75,7 @@ fun HomeScreen(
 ) {
     val history by vm.history.collectAsStateWithLifecycle()
     val processing by vm.processing.collectAsStateWithLifecycle()
+    val selfTestError by vm.selfTestError.collectAsStateWithLifecycle()
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -125,8 +128,8 @@ fun HomeScreen(
                             .height(52.dp),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Accent,
-                            contentColor = AccentDeep
+                            containerColor = AccentButton,
+                            contentColor = OnAccentButton
                         )
                     ) {
                         Icon(Icons.Outlined.AddPhotoAlternate, contentDescription = null)
@@ -161,14 +164,14 @@ fun HomeScreen(
                 ) {
                     Text("Native C++20 engine", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
                     StatusChip(
-                        if (vm.engineReady) "Ready" else "Unavailable",
-                        if (vm.engineReady) com.pixelengine.ui.theme.Success else Danger
+                        if (!vm.engineReady) "Unavailable" else if (selfTestError != null) "Self-test failed" else "Ready",
+                        if (vm.engineReady && selfTestError == null) com.pixelengine.ui.theme.Success else Danger
                     )
                 }
                 Spacer(Modifier.height(10.dp))
                 InfoRow("Version", vm.engineVersion)
-                InfoRow("ABI", "arm64-v8a" + " · " + "x86_64")
-                vm.engineLoadError?.let { InfoRow("Load error", it, Danger) }
+                InfoRow("Device ABI", android.os.Build.SUPPORTED_ABIS?.firstOrNull() ?: "Unknown")
+                (vm.engineLoadError ?: selfTestError)?.let { InfoRow("Engine error", it, Danger) }
             }
 
             Spacer(Modifier.height(14.dp))
@@ -184,7 +187,7 @@ fun HomeScreen(
                 )
                 HomeFeatureRow(
                     "Ordinary restoration",
-                    "Edge-preserving denoise, compression-artifact smoothing, unsharp and tone adjustments with PSNR/SSIM feedback."
+                    "Edge-preserving denoise, JPEG block-edge smoothing, unsharp and tone adjustments with PSNR/SSIM feedback."
                 )
                 HomeFeatureRow(
                     "Honest watermark research",
@@ -249,7 +252,8 @@ fun HomeScreen(
                         color = Accent,
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .padding(4.dp)
+                            .clickable(onClick = onOpenGallery)
+                            .padding(horizontal = 12.dp, vertical = 14.dp)
                     )
                 }
                 Spacer(Modifier.height(8.dp))

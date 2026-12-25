@@ -1,5 +1,6 @@
 package com.pixelengine.ui.screens
 
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Science
@@ -38,6 +40,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,7 +60,8 @@ import com.pixelengine.ui.components.StatusChip
 import com.pixelengine.ui.components.ZoomableImage
 import com.pixelengine.ui.components.statusColor
 import com.pixelengine.ui.theme.Accent
-import com.pixelengine.ui.theme.AccentDeep
+import com.pixelengine.ui.theme.AccentButton
+import com.pixelengine.ui.theme.OnAccentButton
 import com.pixelengine.ui.theme.Danger
 import com.pixelengine.ui.theme.OutlineSoft
 import com.pixelengine.ui.theme.SurfaceHigh
@@ -71,15 +75,21 @@ import kotlin.math.roundToInt
 fun EngineLabScreen(vm: AppViewModel) {
     val lab by vm.lab.collectAsStateWithLifecycle()
 
+    // Saveable: leaving the tab must not silently reset the key that marked the copy.
+    var key by rememberSaveable { mutableStateOf("pe-lab-key") }
+    var strength by rememberSaveable { mutableIntStateOf(40) }
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) vm.labLoad(uri)
+        if (uri != null) vm.labLoad(uri, key.trim().ifEmpty { "pe-lab-key" }, strength)
+    }
+    val createDocument = rememberLauncherForActivityResult(
+        remember { ActivityResultContracts.CreateDocument("image/png") }
+    ) { uri ->
+        if (uri != null) vm.labSaveMarked(uri)
     }
     val launchPicker = {
         picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
     }
-
-    var key by remember { mutableStateOf("pe-lab-key") }
-    var strength by remember { mutableIntStateOf(40) }
 
     Column(Modifier.fillMaxSize()) {
         PeTopBar(
@@ -115,7 +125,7 @@ fun EngineLabScreen(vm: AppViewModel) {
                         .fillMaxWidth()
                         .height(52.dp),
                     shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = AccentDeep)
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentButton, contentColor = OnAccentButton)
                 ) {
                     Icon(Icons.Outlined.AddPhotoAlternate, contentDescription = null)
                     Spacer(Modifier.width(10.dp))
@@ -215,7 +225,7 @@ fun EngineLabScreen(vm: AppViewModel) {
                         .fillMaxWidth()
                         .height(48.dp),
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = AccentDeep)
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentButton, contentColor = OnAccentButton)
                 ) {
                     Icon(Icons.Outlined.Fingerprint, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
@@ -257,21 +267,12 @@ fun EngineLabScreen(vm: AppViewModel) {
                     label = "EMBED RESULT",
                     trailing = {
                         StatusChip(
-                            if (embed.embedded) "Marked" else "Skipped",
-                            if (embed.embedded) Accent else Warning
+                            if (embed.blocksMarked > 0) "Marked" else "Skipped",
+                            if (embed.blocksMarked > 0) Accent else Warning
                         )
                     }
                 ) {
                     EmbedBody(embed, lab.quality)
-                    lab.markedBitmap?.let { marked ->
-                        Spacer(Modifier.height(12.dp))
-                        ZoomableImage(
-                            bitmap = marked,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(200.dp)
-                        )
-                    }
                 }
             }
 
@@ -302,6 +303,23 @@ fun EngineLabScreen(vm: AppViewModel) {
 
             if (lab.markedBuffer != null) {
                 Spacer(Modifier.height(14.dp))
+                Button(
+                    onClick = {
+                        if (Build.VERSION.SDK_INT >= 29) vm.labSaveMarked()
+                        else createDocument.launch("pixelengine_marked.png")
+                    },
+                    enabled = !lab.busy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentButton, contentColor = OnAccentButton)
+                ) {
+                    Icon(Icons.Outlined.Download, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Save marked copy (PNG)", fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(Modifier.height(8.dp))
                 OutlinedButton(
                     onClick = vm::labClearMark,
                     enabled = !lab.busy,
@@ -316,7 +334,7 @@ fun EngineLabScreen(vm: AppViewModel) {
             Spacer(Modifier.height(14.dp))
             OutlinedButton(
                 onClick = launchPicker,
-                enabled = !lab.busy,
+                enabled = !lab.busy && !lab.detecting,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp)
             ) {

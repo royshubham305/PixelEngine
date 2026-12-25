@@ -1,5 +1,7 @@
 #include "decoder/decoder.h"
 
+#include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 
@@ -106,6 +108,30 @@ void parseWebp(const uint8_t* d, size_t len, HeaderInfo& info) {
     }
 }
 
+// Dimensions come from the largest ImageSpatialExtents ("ispe") property: tiles
+// and thumbnails carry smaller ones. Pre-rotation, like a JPEG frame header.
+void parseBmff(const uint8_t* d, size_t len, HeaderInfo& info) {
+    for (const BmffBox& box : bmffBoxes(d, len)) {
+        if (box.type != "meta") continue;
+        const uint8_t* p = d + box.offset;
+        const size_t n = std::min(box.size, len - box.offset);
+        long long best = 0;
+        for (size_t i = 0; i + 16 <= n; ++i) {
+            if (std::memcmp(p + i, "ispe", 4) != 0) continue;
+            uint32_t w = be32(p + i + 8), h = be32(p + i + 12);
+            if (w == 0 || h == 0 || w > 65535 || h > 65535) continue;
+            if (1LL * w * h > best) {
+                best = 1LL * w * h;
+                info.width = int(w);
+                info.height = int(h);
+            }
+        }
+        info.detail = info.format == Format::Avif ? "AV1 still image (ISO-BMFF)"
+                                                  : "HEVC still image (ISO-BMFF)";
+        return;
+    }
+}
+
 std::string ftpy(const uint8_t* d, size_t len) {
     // Major brand sits immediately after the 4-byte box type ("ftyp").
     if (len < 12) return "";
@@ -113,6 +139,25 @@ std::string ftpy(const uint8_t* d, size_t len) {
 }
 
 }  // namespace
+
+std::vector<BmffBox> bmffBoxes(const uint8_t* d, size_t len) {
+    std::vector<BmffBox> out;
+    size_t i = 0;
+    while (i + 8 <= len && out.size() < 64) {
+        uint64_t size = be32(d + i);
+        if (size == 1) {
+            if (i + 16 > len) break;
+            size = (uint64_t(be32(d + i + 8)) << 32) | be32(d + i + 12);
+        } else if (size == 0) {
+            size = len - i;  // extends to end of file
+        }
+        if (size < 8) break;
+        out.push_back({std::string(reinterpret_cast<const char*>(d + i + 4), 4), i, size_t(size)});
+        if (size > len - i) break;
+        i += size_t(size);
+    }
+    return out;
+}
 
 const char* formatName(Format f) {
     switch (f) {
@@ -152,7 +197,16 @@ Format identifyFormat(const uint8_t* d, size_t len) {
     if (std::memcmp(d + 4, "ftyp", 4) == 0) {
         std::string brand = ftpy(d, len);
         if (brand == "avif" || brand == "avis") return Format::Avif;
-        if (brand == "heic" || brand == "heix" || brand == "mif1" || brand == "msf1") return Format::Heif;
+        if (brand == "heic" || brand == "heix" || brand == "heim" || brand == "heis" ||
+            brand == "hevc" || brand == "hevx") return Format::Heif;
+        if (brand == "mif1" || brand == "msf1") {
+            // Generic HEIF major brand: the codec is named in the compatible brands.
+            size_t box = std::min<size_t>(be32(d), len);
+            for (size_t i = 16; i + 4 <= box; i += 4) {
+                if (std::memcmp(d + i, "avif", 4) == 0) return Format::Avif;
+            }
+            return Format::Heif;
+        }
     }
     return Format::Unknown;
 }
@@ -167,7 +221,8 @@ HeaderInfo parseHeader(const uint8_t* d, size_t len) {
         case Format::Bmp:
             if (len >= 26) {
                 info.width = static_cast<int>(le32(d + 18));
-                info.height = static_cast<int>(le32(d + 22));
+                // Negative height marks a top-down bitmap.
+                info.height = std::abs(static_cast<int>(le32(d + 22)));
                 info.detail = "BMP header";
             }
             break;
@@ -178,6 +233,8 @@ HeaderInfo parseHeader(const uint8_t* d, size_t len) {
                 info.detail = "GIF logical screen";
             }
             break;
+        case Format::Avif:
+        case Format::Heif: parseBmff(d, len, info); break;
         default: break;
     }
     return info;

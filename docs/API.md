@@ -89,7 +89,8 @@ Segment list:
 - C2PA carriers are labelled by role: PNG `caBX` → `C2PA / JUMBF (caBX)`, JPEG APP11 JUMBF whose
   description box starts with `jumdc2pa` → `APP11 / JUMBF (C2PA)`, WebP `C2PA` chunk →
   `C2PA / JUMBF`. A truncated `caBX` header during prefix inspection is still reported as C2PA.
-- `metadataPresence.c2pa` is set by those carriers and by a bounded byte-pattern scan. Presence is an
+- `metadataPresence.c2pa` is set by those carriers or a `c2pa` label in a metadata segment. Pixel data is
+  never scanned. Presence is an
   observation only; signatures are never verified and the note states `Unsupported`.
 
 ## Analysis JSON
@@ -103,7 +104,7 @@ The JNI layer merges them:
 
 ```json
 {
-  "engineVersion": "0.1.0-native.3",
+  "engineVersion": "0.2.0-native.4",
   "reportSchema": 1,
   "jobId": "…",
   "dimensions": { "width": 640, "height": 480 },
@@ -149,7 +150,8 @@ Pixel statistics:
 Frequency statistics:
 - FFT works on a Hann-windowed, ≤256×256 downsampled luma plane; the preview is 128×128 8-bit
   log-magnitude, base64-encoded row-major.
-- DCT and Haar operate on 8×8 blocks and report energy ratios, not absolute coefficients.
+- DCT band ratios are measured on 8×8 blocks of that plane. Haar ratios are each level's share of the
+  plane's non-DC energy.
 
 ## Watermark research
 
@@ -203,7 +205,7 @@ Because both sides evaluate the same predicate, block counts stay in sync. When 
 | Field | Range | Effect |
 |---|---|---|
 | `denoise` | 0–100 | Bilateral filter, radius 2, range σ scaling with strength |
-| `artifactReduction` | 0–100 | 3×3 weighted blend toward local mean |
+| `artifactReduction` | 0–100 | Deblocking: ramps small steps across the detected 8×8 grid, leaves real edges and texture |
 | `sharpen` | 0–100 | Unsharp mask against 3×3 blur |
 | `contrast` | −100–100 | Linear contrast about 128 |
 | `saturation` | −100–100 | Mix around luma |
@@ -247,6 +249,7 @@ pe::Error pe::encodeImage(const Image&, const std::string& format, int quality,
 | `nativeRestore(buffer, w, h, paramsJson, jobId, progress)` | `…_nativeRestore` | modifies buffer in place |
 | `nativeCompare(a, b, w, h)` | `…_nativeCompare` | JSON quality |
 | `nativeEncode(buffer, w, h, format, quality, background)` | `…_nativeEncode` | returns bytes or throws |
+| `nativeConvertAlpha(buffer, w, h, premultiply)` | `…_nativeConvertAlpha` | in-place premultiplied/straight alpha |
 | `nativeAbort(jobId)` | `…_nativeAbort` | cooperative cancellation |
 
 All pixel buffers are **direct** `ByteBuffer`s holding tightly packed RGBA8. Native code copies into an

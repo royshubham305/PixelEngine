@@ -60,7 +60,8 @@ import com.pixelengine.ui.components.StatusChip
 import com.pixelengine.ui.components.WaveletBars
 import com.pixelengine.ui.components.ZoomableImage
 import com.pixelengine.ui.theme.Accent
-import com.pixelengine.ui.theme.AccentDeep
+import com.pixelengine.ui.theme.AccentButton
+import com.pixelengine.ui.theme.OnAccentButton
 import com.pixelengine.ui.theme.Danger
 import com.pixelengine.ui.theme.SurfaceHigh
 import com.pixelengine.ui.theme.TextPrimary
@@ -94,7 +95,7 @@ fun AnalysisScreen(
     ) {
         PeTopBar(
             title = "Analysis",
-            subtitle = analysis.image?.displayName ?: "Not loaded",
+            subtitle = analysis.image?.displayName ?: if (analysis.busy) "Working…" else "Not loaded",
             onBack = onBack
         )
         Box(
@@ -127,7 +128,7 @@ fun AnalysisScreen(
                             .padding(horizontal = 16.dp)
                             .height(52.dp),
                         shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = AccentDeep)
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentButton, contentColor = OnAccentButton)
                     ) {
                         Icon(Icons.Outlined.AddPhotoAlternate, contentDescription = null)
                         Spacer(Modifier.width(10.dp))
@@ -203,8 +204,6 @@ private fun ProcessingPane(processing: ProcessingUi, onCancel: () -> Unit, modif
             PipelineStage("Inspect container & metadata", JobStage.INSPECTING, processing.stage)
             PipelineStage("Pixel statistics", JobStage.PIXEL_ANALYSIS, processing.stage)
             PipelineStage("FFT · DCT · wavelets", JobStage.FREQUENCY_ANALYSIS, processing.stage)
-            PipelineStage("Experimental detector", JobStage.WATERMARK_RESEARCH, processing.stage)
-            PipelineStage("Quality verification", JobStage.QUALITY, processing.stage)
         }
 
         Spacer(Modifier.height(18.dp))
@@ -225,9 +224,7 @@ private val pipeline = listOf(
     JobStage.DECODING,
     JobStage.INSPECTING,
     JobStage.PIXEL_ANALYSIS,
-    JobStage.FREQUENCY_ANALYSIS,
-    JobStage.WATERMARK_RESEARCH,
-    JobStage.QUALITY
+    JobStage.FREQUENCY_ANALYSIS
 )
 
 @Composable
@@ -402,7 +399,7 @@ private fun AnalysisContent(analysis: AnalysisUi, onOpenResult: () -> Unit, modi
                 Text("Radial energy spectrum", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
                 Spacer(Modifier.height(8.dp))
                 RadialSpectrum(report.frequency.radial)
-                ChartCaption("Normalized energy from low (left) to high (right) frequencies.")
+                ChartCaption("Mean log-magnitude, normalized, from low (left) to high (right) frequencies.")
                 Spacer(Modifier.height(14.dp))
                 InfoRow("FFT size", "${report.frequency.fftSize} × ${report.frequency.fftSize}")
                 InfoRow("DCT blocks", "${report.frequency.dct.blocks}")
@@ -418,7 +415,7 @@ private fun AnalysisContent(analysis: AnalysisUi, onOpenResult: () -> Unit, modi
                     report.frequency.wavelet.level3DetailRatio
                 )
                 ChartCaption(
-                    "L1 %.3f · L2 %.3f · L3 %.3f (detail energy share)".format(
+                    "L1 %.3f · L2 %.3f · L3 %.3f (share of non-DC energy)".format(
                         report.frequency.wavelet.level1DetailRatio,
                         report.frequency.wavelet.level2DetailRatio,
                         report.frequency.wavelet.level3DetailRatio
@@ -459,7 +456,7 @@ private fun AnalysisContent(analysis: AnalysisUi, onOpenResult: () -> Unit, modi
                 .fillMaxWidth()
                 .height(52.dp),
             shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = AccentDeep)
+            colors = ButtonDefaults.buttonColors(containerColor = AccentButton, contentColor = OnAccentButton)
         ) {
             Text("Open restoration workspace", fontWeight = FontWeight.SemiBold)
         }

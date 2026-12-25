@@ -32,6 +32,15 @@ struct HeaderInfo {
     std::string detail;
 };
 
+// Top-level ISO-BMFF box (HEIF/AVIF). `size` is the declared size including the
+// header and may run past the end of a truncated buffer.
+struct BmffBox {
+    std::string type;
+    size_t offset = 0;
+    size_t size = 0;
+};
+std::vector<BmffBox> bmffBoxes(const uint8_t* data, size_t len);
+
 // Validates headers and extracts dimensions without decoding pixel data.
 HeaderInfo parseHeader(const uint8_t* data, size_t len);
 

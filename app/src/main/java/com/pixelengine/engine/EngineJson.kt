@@ -151,6 +151,7 @@ object EngineJson {
             detectorScope = o.optString("detectorScope"),
             status = o.optString("status", "Inconclusive"),
             blocksEvaluated = o.optLong("blocksEvaluated"),
+            blocksSkipped = o.optLong("blocksSkipped"),
             matchRate = o.optDouble("matchRate"),
             ber = o.optDouble("ber"),
             zScore = o.optDouble("zScore"),
@@ -160,7 +161,7 @@ object EngineJson {
             limitations = o.optString("limitations")
         )
     }.getOrElse {
-        DetectionResult("", "", "Error", 0, 0.0, 0.0, 0.0, 0.0, "", "", it.message ?: "")
+        DetectionResult("", "", "Error", 0, 0, 0.0, 0.0, 0.0, 0.0, "", "", it.message ?: "")
     }
 
     fun parseEmbed(json: String): EmbedResult? = runCatching {

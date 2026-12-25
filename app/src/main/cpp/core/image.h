@@ -46,7 +46,7 @@ inline float clampf(float v, float lo, float hi) {
 }
 
 inline int lumaOf(const uint8_t* p) {
-    return (54 * p[0] + 183 * p[1] + 19 * p[2]) >> 8;  // Rec.601 approx
+    return (54 * p[0] + 183 * p[1] + 19 * p[2]) >> 8;  // Rec.709 approx
 }
 
 }  // namespace pe

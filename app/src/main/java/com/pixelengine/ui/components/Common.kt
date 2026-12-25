@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +51,8 @@ import com.pixelengine.ui.theme.TextPrimary
 import com.pixelengine.ui.theme.TextSecondary
 import com.pixelengine.ui.theme.Warning
 
+@Composable
+@ReadOnlyComposable
 fun statusColor(status: AnalysisStatus): Color = when (status) {
     AnalysisStatus.VALID, AnalysisStatus.PRESENT -> Success
     AnalysisStatus.NOT_FOUND -> TextSecondary
@@ -57,6 +60,8 @@ fun statusColor(status: AnalysisStatus): Color = when (status) {
     AnalysisStatus.ERROR -> Danger
 }
 
+@Composable
+@ReadOnlyComposable
 fun statusColor(label: String?): Color = when (label) {
     "Valid", "Present", "Done", "Detected", "Ready" -> Success
     "Unsupported", "Inconclusive", "Warning" -> Warning

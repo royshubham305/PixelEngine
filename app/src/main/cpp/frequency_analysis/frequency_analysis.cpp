@@ -117,48 +117,48 @@ void computeDct(const std::vector<float>& luma, int n, FrequencyAnalysis& out) {
     out.blocksAnalyzed = blocks;
 }
 
-double waveletDetailRatio(std::vector<float> ll, int n) {
-    double detailE = 0, approxE = 0;
-    int hn = n / 2;
-    std::vector<float> next(static_cast<size_t>(hn) * hn);
+// Orthonormal single-level Haar step. Returns the detail energy and writes the
+// 2x2 averages to `next`.
+double haarStep(const std::vector<float>& cur, int size, std::vector<float>& next) {
+    const int hn = size / 2;
+    next.assign(static_cast<size_t>(hn) * hn, 0.f);
+    double detail = 0;
     for (int y = 0; y < hn; ++y) {
         for (int x = 0; x < hn; ++x) {
-            float a = ll[static_cast<size_t>(2 * y) * n + 2 * x];
-            float b = ll[static_cast<size_t>(2 * y) * n + 2 * x + 1];
-            float c = ll[static_cast<size_t>(2 * y + 1) * n + 2 * x];
-            float d = ll[static_cast<size_t>(2 * y + 1) * n + 2 * x + 1];
+            float a = cur[static_cast<size_t>(2 * y) * size + 2 * x];
+            float b = cur[static_cast<size_t>(2 * y) * size + 2 * x + 1];
+            float c = cur[static_cast<size_t>(2 * y + 1) * size + 2 * x];
+            float d = cur[static_cast<size_t>(2 * y + 1) * size + 2 * x + 1];
             next[static_cast<size_t>(y) * hn + x] = (a + b + c + d) * 0.25f;
             float h = (a - b + c - d) * 0.5f;
             float v = (a + b - c - d) * 0.5f;
             float diag = (a - b - c + d) * 0.5f;
-            detailE += double(h) * h + double(v) * v + double(diag) * diag;
-            approxE += double(a) * a + double(b) * b + double(c) * c + double(d) * d;
+            detail += double(h) * h + double(v) * v + double(diag) * diag;
         }
     }
-    (void)next;
-    double total = detailE + approxE;
-    return total > 1e-9 ? detailE / total : 0.0;
+    return detail;
 }
 
+// Share of the plane's AC energy (variance) carried by each detail level. DC is
+// excluded: with it, mean brightness dominates and every photo reads ~0.
 void computeWavelet(const std::vector<float>& luma, int n, FrequencyAnalysis& out) {
     if (n < 32) return;
-    std::vector<float> cur = luma;
-    int size = n;
+    double mean = 0;
+    for (float v : luma) mean += v;
+    mean /= double(luma.size());
+    double ac = 0;
+    for (float v : luma) ac += (v - mean) * (v - mean);
+    if (ac <= 1e-6) return;
+
+    std::vector<float> cur = luma, next;
     double ratios[3] = {0, 0, 0};
-    for (int level = 0; level < 3 && size >= 16; ++level) {
-        ratios[level] = waveletDetailRatio(cur, size);
-        int hn = size / 2;
-        std::vector<float> next(static_cast<size_t>(hn) * hn);
-        for (int y = 0; y < hn; ++y)
-            for (int x = 0; x < hn; ++x) {
-                float a = cur[static_cast<size_t>(2 * y) * size + 2 * x];
-                float b = cur[static_cast<size_t>(2 * y) * size + 2 * x + 1];
-                float c = cur[static_cast<size_t>(2 * y + 1) * size + 2 * x];
-                float d = cur[static_cast<size_t>(2 * y + 1) * size + 2 * x + 1];
-                next[static_cast<size_t>(y) * hn + x] = (a + b + c + d) * 0.25f;
-            }
+    double scale = 1.0;  // averages halve orthonormal amplitude at every level
+    int size = n;
+    for (int level = 0; level < 3; ++level) {
+        ratios[level] = std::min(1.0, haarStep(cur, size, next) * scale / ac);
         cur.swap(next);
-        size = hn;
+        size /= 2;
+        scale *= 4.0;
     }
     out.waveletL1 = ratios[0];
     out.waveletL2 = ratios[1];

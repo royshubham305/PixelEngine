@@ -6,7 +6,5 @@
         <item name="android:navigationBarColor">@color/pe_background</item>
         <item name="android:colorAccent">@color/pe_accent</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowLightNavigationBar">false</item>
-        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
     </style>
 </resources>

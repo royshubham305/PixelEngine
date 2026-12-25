@@ -107,7 +107,9 @@ fun AppNav(vm: AppViewModel) {
                 EngineLabScreen(vm = vm)
             }
             composable(Routes.BATCH) {
-                BatchScreen(vm = vm)
+                BatchScreen(vm = vm, onOpenAnalysis = {
+                    navController.navigate(Routes.ANALYSIS) { launchSingleTop = true }
+                })
             }
             composable(Routes.GALLERY) {
                 GalleryScreen(vm = vm)

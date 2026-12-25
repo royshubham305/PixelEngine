@@ -31,11 +31,11 @@ everything else **Unsupported** or **Not Found**.
   max channel delta.
 
 ### Restoration & export
-- Edge-preserving bilateral denoise, compression-artifact smoothing, unsharp mask, contrast and
+- Edge-preserving bilateral denoise, JPEG block-edge smoothing, unsharp mask, contrast and
   saturation. Every operation is off by default; parameters are clamped and reported back.
 - Before/after draggable compare slider and live PSNR/SSIM feedback.
-- Export to **Pictures/PixelEngine** through MediaStore (API 29+, `IS_PENDING`), legacy public storage
-  plus media scan on API 26–28, or share a private cache copy through FileProvider.
+- Export to **Pictures/PixelEngine** through MediaStore (API 29+, `IS_PENDING`),
+  a user-chosen document on API 26–28, or share a private cache copy through FileProvider.
 - PNG/JPEG encoding is native (stb_image_write). WebP uses the platform encoder because the native
   encoder intentionally reports `E_ENCODER_UNSUPPORTED` for WebP.
 - Exports are **new files**. Re-encoding does not carry the source EXIF/XMP/IPTC blocks, and the
@@ -68,8 +68,8 @@ everything else **Unsupported** or **Not Found**.
 - Image import uses the system photo picker; the app only receives the selected URI.
 
 Limits worth knowing:
-- `BitmapFactory`/`ImageDecoder` may decode AVIF/HEIF on newer devices, but structural inspection is
-  only implemented for JPEG, PNG and WebP. Other containers are reported as unrecognized.
+- `BitmapFactory`/`ImageDecoder` may decode AVIF/HEIF on newer devices, but full structural
+  inspection covers JPEG, PNG and WebP. HEIF/AVIF get a top-level box walk; other formats are not walked.
 - Metadata **absence** is not evidence that an image is not AI-generated. Presence is not proof that it
   is. The app states this in the UI and in reports.
 
@@ -145,7 +145,7 @@ Release build (unsigned unless you supply a keystore):
 
 ABIs: `arm64-v8a` (primary) and `x86_64` (emulators). Min SDK 26, target/compile SDK 35.
 
-A prebuilt debug APK (native engine `0.1.0-native.3`) is included at `dist/PixelEngine-debug.apk`.
+A prebuilt debug APK (native engine `0.2.0-native.4`) is included at `dist/PixelEngine-debug.apk`.
 
 ### Native host harness
 
@@ -189,7 +189,18 @@ Inputs are generated in-process; nothing is downloaded. Details and the defects 
 Runs the engine over `test_images/generated/`: five generated frames (1536×1024 to 1024×1536) plus
 baseline/progressive/EXIF JPEG, WebP, indexed and grayscale+alpha PNG. The PNGs carry real C2PA `caBX`
 (JUMBF) chunks, which the inspector reports as presence-only with verification `Unsupported`.
-`./scripts/run_native_tests.sh` runs the harness, the 100-check suite and this fixture suite.
+`./scripts/run_native_tests.sh` runs the harness, the 100-check suite, this fixture suite and the
+regression suite.
+
+### App tests
+
+```bash
+./scripts/run_app_tests.sh
+```
+
+Builds the engine for the host JVM and drives the real view model, storage and Compose screens with it
+(Robolectric). Screenshots of every screen in both themes land in `app/build/screenshots`. Plain
+`./gradlew test` skips the engine-backed tests. Findings and fixes are listed in `docs/audit.md`.
 
 ### 25-image stress batch
 
