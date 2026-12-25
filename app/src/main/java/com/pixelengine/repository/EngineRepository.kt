@@ -142,10 +142,13 @@ class EngineRepository(private val context: Context) {
     suspend fun inspect(uri: Uri, name: String): BinaryInspection = withContext(Dispatchers.IO) {
         val bytes = readPrefix(uri, inspectPrefixLimit)
             ?: throw EngineException("E_IO", "Unable to open the selected image")
-        val truncated = bytes.size >= inspectPrefixLimit
-        val json = guardNative { NativeEngine.nativeInspect(bytes, name, truncated) }
-        EngineJson.parseInspection(json)
+        inspectBytes(bytes, name, truncated = bytes.size >= inspectPrefixLimit)
     }
+
+    suspend fun inspectBytes(bytes: ByteArray, name: String, truncated: Boolean = false): BinaryInspection =
+        withContext(Dispatchers.Default) {
+            EngineJson.parseInspection(guardNative { NativeEngine.nativeInspect(bytes, name, truncated) })
+        }
 
     suspend fun readExif(uri: Uri): ExifSummary = withContext(Dispatchers.IO) {
         runCatching {

@@ -41,6 +41,12 @@ everything else **Unsupported** or **Not Found**.
 - Exports are **new files**. Re-encoding does not carry the source EXIF/XMP/IPTC blocks, and the
   original file is never opened for write.
 
+### Clean metadata
+- Shows the hidden file information in one or more pictures (location, camera, software, embedded text,
+  Content Credentials) and saves clean copies. Each copy is inspected again before it is saved.
+- Copies are re-encoded in the source format where possible (JPEG/WebP at the quality set in Settings).
+- File information only: invisible pixel watermarks such as SynthID are neither detected nor removed.
+
 ### Watermark research lab (experimental)
 - Our own key-seeded QIM encoder writes one bit per 8×8 block into a key-selected mid-frequency DCT
   coefficient, gated by local activity.

@@ -27,6 +27,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.pixelengine.ui.screens.AnalysisScreen
 import com.pixelengine.ui.screens.BatchScreen
+import com.pixelengine.ui.screens.CleanScreen
 import com.pixelengine.ui.screens.EngineLabScreen
 import com.pixelengine.ui.screens.GalleryScreen
 import com.pixelengine.ui.screens.HomeScreen
@@ -45,6 +46,7 @@ object Routes {
     const val BATCH = "batch"
     const val GALLERY = "gallery"
     const val SETTINGS = "settings"
+    const val CLEAN = "clean"
 
     val tabs = listOf(HOME, LAB, BATCH, GALLERY, SETTINGS)
 }
@@ -85,6 +87,7 @@ fun AppNav(vm: AppViewModel) {
                 HomeScreen(
                     vm = vm,
                     onAnalysisRequested = { navController.navigate(Routes.ANALYSIS) },
+                    onOpenClean = { navController.navigate(Routes.CLEAN) { launchSingleTop = true } },
                     onOpenLab = { navController.switchTab(Routes.LAB) },
                     onOpenBatch = { navController.switchTab(Routes.BATCH) },
                     onOpenGallery = { navController.switchTab(Routes.GALLERY) }
@@ -102,6 +105,9 @@ fun AppNav(vm: AppViewModel) {
             }
             composable(Routes.RESULT) {
                 ResultScreen(vm = vm, onBack = { navController.popBackStack() })
+            }
+            composable(Routes.CLEAN) {
+                CleanScreen(vm = vm, onBack = { navController.popBackStack() })
             }
             composable(Routes.LAB) {
                 EngineLabScreen(vm = vm)

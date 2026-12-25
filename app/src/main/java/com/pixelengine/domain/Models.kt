@@ -256,3 +256,22 @@ data class ImagePreview(
 )
 
 enum class BatchState { QUEUED, RUNNING, DONE, FAILED, CANCELLED }
+
+enum class CleanState { SCANNING, READY, CLEANING, DONE, FAILED }
+
+/** Plain-language list of the non-pixel information found in a file. */
+fun describeHiddenInfo(inspection: BinaryInspection, exif: ExifSummary): List<String> = buildList {
+    val presence = inspection.presence
+    if (presence.c2pa) add("Content Credentials (C2PA), used for AI labels")
+    if (exif.gpsPresent) add("GPS location")
+    val camera = listOfNotNull(exif.values["Camera make"], exif.values["Camera model"])
+    if (camera.isNotEmpty()) add("Camera: ${camera.joinToString(" ")}")
+    exif.values["Software"]?.let { add("Software: $it") }
+    exif.values["Captured"]?.let { add("Date taken: $it") }
+    if (exif.present || presence.exif) add("EXIF data")
+    if (presence.xmp) add("XMP data")
+    if (presence.iptc) add("IPTC data")
+    // PNG text chunks often hold generator prompts; JPEG has comments.
+    val textCarriers = listOf("tEXt", "iTXt", "zTXt", "Comment (COM)")
+    if (inspection.segments.any { s -> textCarriers.any { s.name.startsWith(it) } }) add("Embedded text or comments")
+}

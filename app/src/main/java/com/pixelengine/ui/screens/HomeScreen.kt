@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Science
@@ -69,6 +70,7 @@ import java.util.Locale
 fun HomeScreen(
     vm: AppViewModel,
     onAnalysisRequested: () -> Unit,
+    onOpenClean: () -> Unit,
     onOpenLab: () -> Unit,
     onOpenBatch: () -> Unit,
     onOpenGallery: () -> Unit
@@ -138,6 +140,18 @@ fun HomeScreen(
                             if (processing.active) "Analysis in progress…" else "Analyze an image",
                             fontWeight = FontWeight.SemiBold
                         )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = onOpenClean,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Outlined.CleaningServices, contentDescription = null, tint = Accent)
+                        Spacer(Modifier.width(10.dp))
+                        Text("Clean metadata", color = TextPrimary)
                     }
                     Spacer(Modifier.height(10.dp))
                     OutlinedButton(

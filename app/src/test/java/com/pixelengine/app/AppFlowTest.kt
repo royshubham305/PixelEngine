@@ -59,6 +59,56 @@ class AppFlowTest {
     }
 
     @Test
+    fun cleaningRemovesMetadataAndKeepsPixels() {
+        val vm = newViewModel()
+        // A PNG with Content Credentials plus a text chunk (as image generators write), and an EXIF JPEG.
+        val source = File(System.getProperty("pe.fixtures")!!, "generated/portrait.png").readBytes()
+        val text = "parameters\u0000a prompt".toByteArray(Charsets.ISO_8859_1)
+        val chunk = java.io.ByteArrayOutputStream().also { out ->
+            val body = "tEXt".toByteArray() + text
+            val crc = java.util.zip.CRC32().apply { update(body) }.value.toInt()
+            java.io.DataOutputStream(out).apply { writeInt(text.size); write(body); writeInt(crc) }
+        }.toByteArray()
+        val png = File(app.cacheDir, "generated.png")
+        png.writeBytes(source.copyOfRange(0, 33) + chunk + source.copyOfRange(33, source.size))
+
+        vm.addCleanUris(listOf(android.net.Uri.fromFile(png), fixture("generated/portrait_exif.jpg")))
+        await("scan") { !vm.clean.value.busy }
+        val (first, second) = vm.clean.value.items
+        assertTrue(first.found.toString(), first.found.any { "C2PA" in it } && "Embedded text or comments" in first.found)
+        assertTrue(second.found.toString(), second.found.any { it.startsWith("Camera:") })
+
+        val out = File(app.cacheDir, "clean.png")
+        vm.cleanToDocument(first.id, android.net.Uri.fromFile(out))
+        await("clean") { !vm.clean.value.busy }
+        val done = vm.clean.value.items.first()
+        assertEquals(done.detail, com.pixelengine.domain.CleanState.DONE, done.state)
+        val bytes = String(out.readBytes(), Charsets.ISO_8859_1)
+        for (marker in listOf("caBX", "c2pa", "tEXt", "eXIf", "a prompt")) assertTrue(marker, marker !in bytes)
+        assertSamePixels(BitmapFactory.decodeFile(png.path), BitmapFactory.decodeFile(out.path))
+
+        val jpg = File(app.cacheDir, "clean.jpg")
+        vm.cleanToDocument(second.id, android.net.Uri.fromFile(jpg))
+        await("clean jpeg") { !vm.clean.value.busy }
+        assertEquals(com.pixelengine.domain.CleanState.DONE, vm.clean.value.items.last().state)
+        assertTrue("Exif" !in String(jpg.readBytes(), Charsets.ISO_8859_1))
+    }
+
+    @Test
+    fun cleanAllContinuesPastABrokenFile() {
+        val broken = File(app.cacheDir, "broken.png").apply { writeBytes(ByteArray(200) { 7 }) }
+        val vm = newViewModel()
+        vm.addCleanUris(listOf(android.net.Uri.fromFile(broken), fixture("generated/night_q90.webp")))
+        await("scan") { !vm.clean.value.busy }
+        vm.cleanAll()
+        await("clean") { !vm.clean.value.busy }
+        assertEquals(
+            listOf(com.pixelengine.domain.CleanState.FAILED, com.pixelengine.domain.CleanState.DONE),
+            vm.clean.value.items.map { it.state }
+        )
+    }
+
+    @Test
     fun selfTestPasses() {
         val vm = newViewModel()
         Thread.sleep(500)
@@ -206,5 +256,22 @@ class AppFlowTest {
         vm.retryFailedBatch()
         await("retried batch") { !vm.batch.value.running }
         assertTrue(vm.batch.value.items.all { it.state == BatchState.DONE })
+    }
+
+    /** Exact comparison. Desktop Skia stores BGRA where Android stores RGBA, so undo that swap if present. */
+    private fun assertSamePixels(expected: android.graphics.Bitmap, actual: android.graphics.Bitmap) {
+        assertEquals(expected.width to expected.height, actual.width to actual.height)
+        val probe = android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)
+        probe.eraseColor(0xFFFF0000.toInt())
+        val first = java.nio.ByteBuffer.allocate(4).also { probe.copyPixelsToBuffer(it) }.get(0)
+        val swapped = first == 0.toByte()
+        fun pixels(b: android.graphics.Bitmap) =
+            IntArray(b.width * b.height).also { b.getPixels(it, 0, b.width, 0, 0, b.width, b.height) }
+        val got = pixels(actual)
+        if (swapped) for (i in got.indices) {
+            val p = got[i]
+            got[i] = (p and 0xFF00FF00.toInt()) or ((p and 0xFF) shl 16) or ((p shr 16) and 0xFF)
+        }
+        assertTrue("pixels differ", pixels(expected).contentEquals(got))
     }
 }

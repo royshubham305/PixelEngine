@@ -12,6 +12,7 @@ import com.pixelengine.domain.AnalysisRow
 import com.pixelengine.domain.AnalysisStatus
 import com.pixelengine.domain.BatchState
 import com.pixelengine.domain.BinaryInspection
+import com.pixelengine.domain.CleanState
 import com.pixelengine.domain.DetectionResult
 import com.pixelengine.domain.EmbedResult
 import com.pixelengine.domain.ExifSummary
@@ -23,6 +24,7 @@ import com.pixelengine.domain.LoadedImage
 import com.pixelengine.domain.QualityMetrics
 import com.pixelengine.domain.RestoreSettings
 import com.pixelengine.domain.SessionInfo
+import com.pixelengine.domain.describeHiddenInfo
 import com.pixelengine.domain.resolveExportFormat
 import com.pixelengine.engine.EngineException
 import com.pixelengine.engine.NativeEngine
@@ -118,6 +120,17 @@ data class BatchItem(
     val detail: String = ""
 )
 
+data class CleanItem(
+    val id: String,
+    val uri: Uri,
+    val name: String,
+    val state: CleanState = CleanState.SCANNING,
+    val found: List<String> = emptyList(),
+    val detail: String = ""
+)
+
+data class CleanUi(val items: List<CleanItem> = emptyList(), val busy: Boolean = false)
+
 class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val container = (application as PixelEngineApp).container
@@ -148,6 +161,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _batch = MutableStateFlow(BatchUi())
     val batch: StateFlow<BatchUi> = _batch.asStateFlow()
+
+    private val _clean = MutableStateFlow(CleanUi())
+    val clean: StateFlow<CleanUi> = _clean.asStateFlow()
 
     private val _history = MutableStateFlow<List<HistoryEntry>>(emptyList())
     val history: StateFlow<List<HistoryEntry>> = _history.asStateFlow()
@@ -734,6 +750,114 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             state.copy(items = state.items.map { if (it.id == id) transform(it) else it })
         }
     }
+
+    // --------------------------------------------------------- clean metadata
+
+    fun addCleanUris(uris: List<Uri>) {
+        if (uris.isEmpty() || _clean.value.busy) return
+        _clean.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            try {
+                val known = _clean.value.items.map { it.uri }.toSet()
+                val added = withContext(Dispatchers.IO) {
+                    uris.distinct().filter { it !in known }
+                        .map { CleanItem(UUID.randomUUID().toString(), it, repo.fileMeta(it).first) }
+                }
+                _clean.update { it.copy(items = it.items + added) }
+                for (item in added) {
+                    try {
+                        val inspection = repo.inspect(item.uri, item.name)
+                        val found = describeHiddenInfo(inspection, repo.readExif(item.uri))
+                        val limited = inspection.segments.isEmpty() || inspection.truncatedPrefix
+                        updateCleanItem(item.id) {
+                            it.copy(
+                                state = CleanState.READY,
+                                found = found,
+                                detail = if (limited) "This file could only be partly inspected; it may hold more." else ""
+                            )
+                        }
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (e: Throwable) {
+                        updateCleanItem(item.id) { it.copy(state = CleanState.FAILED, detail = friendly(e)) }
+                    }
+                }
+            } finally {
+                _clean.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    fun clearClean() {
+        if (!_clean.value.busy) _clean.value = CleanUi()
+    }
+
+    fun removeCleanItem(id: String) {
+        if (!_clean.value.busy) _clean.update { s -> s.copy(items = s.items.filterNot { it.id == id }) }
+    }
+
+    /** Saves clean copies of every picture not yet cleaned to the gallery (API 29+). */
+    fun cleanAll() = runClean(_clean.value.items.filter { it.state != CleanState.DONE }) { bytes, target, name ->
+        ImageExporter.export(getApplication(), bytes, target.mime, target.extension, name)
+        "Saved to Gallery/PixelEngine"
+    }
+
+    /** Saves one clean copy to a user-chosen document (API 26–28 path). */
+    fun cleanToDocument(id: String, document: Uri) =
+        runClean(_clean.value.items.filter { it.id == id }) { bytes, _, _ ->
+            writeDocument(document, bytes)
+            "Saved to chosen location"
+        }
+
+    private fun runClean(items: List<CleanItem>, write: suspend (ByteArray, ExportFormat, String) -> String) {
+        if (items.isEmpty() || _clean.value.busy) return
+        _clean.update { it.copy(busy = true) }
+        val quality = _settings.value.jpegQuality
+        viewModelScope.launch {
+            try {
+                for (item in items) {
+                    updateCleanItem(item.id) { it.copy(state = CleanState.CLEANING, detail = "") }
+                    try {
+                        val detail = cleanOne(item, quality, write)
+                        updateCleanItem(item.id) { it.copy(state = CleanState.DONE, detail = detail) }
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (e: Throwable) {
+                        updateCleanItem(item.id) { it.copy(state = CleanState.FAILED, detail = friendly(e)) }
+                    }
+                }
+            } finally {
+                _clean.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    private suspend fun cleanOne(
+        item: CleanItem,
+        quality: Int,
+        write: suspend (ByteArray, ExportFormat, String) -> String
+    ): String {
+        // Only decoded pixels reach the new file, so no source block can be carried over.
+        val image = repo.loadImage(item.uri, _settings.value.maxPixels)
+        val target = cleanTarget(item)
+        val bytes = encodeToBytes(
+            target, image.buffer, image.width, image.height, image.hasAlpha, ExportSettings(target, quality)
+        )
+        // Check the actual output instead of assuming it is clean.
+        val leftover = describeHiddenInfo(
+            repo.inspectBytes(bytes, item.name), ExifSummary(false, emptyMap(), false, false)
+        )
+        if (leftover.isNotEmpty()) {
+            throw EngineException("E_CLEAN", "Not saved: the copy still contained ${leftover.joinToString()}")
+        }
+        return "${write(bytes, target, item.name)} • ${target.label} • checked, no metadata found"
+    }
+
+    private suspend fun cleanTarget(item: CleanItem): ExportFormat =
+        resolveExportFormat(ExportFormat.KEEP, repo.inspect(item.uri, item.name).format)
+
+    private fun updateCleanItem(id: String, transform: (CleanItem) -> CleanItem) =
+        _clean.update { s -> s.copy(items = s.items.map { if (it.id == id) transform(it) else it }) }
 
     // ----------------------------------------------------------------- helpers
 

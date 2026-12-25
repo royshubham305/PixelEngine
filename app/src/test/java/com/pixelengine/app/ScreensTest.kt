@@ -64,6 +64,14 @@ class ScreensTest {
 
         compose.setContent { PixelEngineTheme(theme) { Surface { AppNav(vm) } } }
         shot("$theme-1-home")
+        vm.addCleanUris(listOf(fixture("generated/portrait.png"), fixture("generated/portrait_exif.jpg")))
+        await("scan") { !vm.clean.value.busy }
+        compose.onNodeWithText("Clean metadata").performClick()
+        shot("$theme-11-clean")
+        compose.onNodeWithText("Save 2 clean copies").performClick()
+        await("clean") { vm.clean.value.items.all { it.state == com.pixelengine.domain.CleanState.DONE } }
+        shot("$theme-12-clean-done")
+        compose.onNode(androidx.compose.ui.test.hasContentDescription("Back")).performClick()
         compose.onNodeWithText("Lab").performClick()
         shot("$theme-2-lab")
         compose.onNodeWithText("Save marked copy (PNG)").performScrollTo().assertIsDisplayed()
